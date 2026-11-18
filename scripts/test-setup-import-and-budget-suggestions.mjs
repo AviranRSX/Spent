@@ -461,3 +461,18 @@ test("category review payload redirects rejected proposals to existing categorie
   assert.deepEqual(payload.approvedNewCategoryNames, []);
   assert.deepEqual(payload.rejectionFallbacks, { "Food Stores": "Groceries" });
 });
+
+test("AI category input keeps top-level categories that have no children", async () => {
+  const { buildAICategoryInput } = await import("../src/lib/category-options.ts");
+  const input = buildAICategoryInput([
+    { id: 1, name: "Food", description: null, parentId: null },
+    { id: 2, name: "Groceries", description: "Supermarkets", parentId: 1 },
+    { id: 3, name: "Transport", description: "Fuel and parking", parentId: null },
+    { id: 4, name: "Salary", description: null, parentId: null },
+  ]);
+  assert.deepEqual(input, [
+    { name: "Groceries", description: "Supermarkets", parentName: "Food" },
+    { name: "Transport", description: "Fuel and parking", parentName: null },
+    { name: "Salary", description: null, parentName: null },
+  ]);
+});

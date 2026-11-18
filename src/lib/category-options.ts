@@ -36,3 +36,34 @@ export function groupCategoryOptions(categories: readonly Category[]): CategoryO
   if (ungrouped.length > 0) result.push({ parentName: null, options: ungrouped });
   return result;
 }
+
+export interface AICategoryInput {
+  name: string;
+  description: string | null;
+  parentName: string | null;
+}
+
+/**
+ * Categories the AI may assign: every leaf, which includes top-level
+ * categories without children. Only categories that actually have children
+ * are rollups and stay out of the list, but their names label each leaf.
+ */
+export function buildAICategoryInput(
+  categories: ReadonlyArray<{
+    id: number;
+    name: string;
+    description: string | null;
+    parentId: number | null;
+  }>
+): AICategoryInput[] {
+  const nameById = new Map(categories.map((c) => [c.id, c.name]));
+  const parentIds = new Set<number>();
+  for (const c of categories) if (c.parentId != null) parentIds.add(c.parentId);
+  return categories
+    .filter((c) => !parentIds.has(c.id))
+    .map((c) => ({
+      name: c.name,
+      description: c.description,
+      parentName: c.parentId != null ? nameById.get(c.parentId) ?? null : null,
+    }));
+}

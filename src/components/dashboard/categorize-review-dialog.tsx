@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   Dialog,
@@ -149,7 +149,7 @@ export function CategorizeReviewDialog({
 
             {totalProposals > 0 ? (
               <section>
-                <div className="mb-3 flex items-baseline justify-between">
+                <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                   <h3 className="text-[11px] font-bold uppercase tracking-[0.08em] text-muted-foreground">
                     Proposed new categories ({totalProposals})
                   </h3>
@@ -278,53 +278,63 @@ function ProposalRow({
   onToggle: (v: boolean) => void;
   onFallbackChange: (name: string) => void;
 }) {
+  const selectId = useId();
   return (
     <div
-      className={`grid gap-3 rounded-xl border p-3 transition-colors sm:grid-cols-[1fr_220px_auto] ${
+      className={`space-y-3 rounded-xl border p-3 transition-colors ${
         approved ? "border-primary/40 bg-primary/5" : "border-border bg-card"
       }`}
     >
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          <span className="text-sm font-bold tracking-tight">
-            {proposal.name}
-          </span>
-          <span className="text-[11px] text-muted-foreground">
-            {proposal.transactionIds.length} transaction
-            {proposal.transactionIds.length === 1 ? "" : "s"}
-          </span>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="text-sm font-bold tracking-tight">
+              {proposal.name}
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              {proposal.transactionIds.length} transaction
+              {proposal.transactionIds.length === 1 ? "" : "s"}
+            </span>
+          </div>
+          <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+            {proposal.samples.map((sample) => (
+              <li key={sample} dir="auto" className="truncate text-start">
+                {sample}
+              </li>
+            ))}
+          </ul>
         </div>
-        <div className="mt-1 truncate text-xs text-muted-foreground">
-          {proposal.samples.join(" · ")}
-        </div>
+        <Switch
+          checked={approved}
+          onCheckedChange={onToggle}
+          aria-label={`Approve "${proposal.name}"`}
+          className="mt-0.5 shrink-0"
+        />
       </div>
       <div className="flex flex-col gap-1.5">
-        <label className="text-[10px] font-bold uppercase tracking-[0.08em] text-muted-foreground">
-          Use instead
+        <label
+          htmlFor={selectId}
+          className="text-[10px] font-bold uppercase tracking-[0.08em] text-muted-foreground"
+        >
+          {approved ? "Will be created as a new category" : "Use instead"}
         </label>
         <select
+          id={selectId}
           value={fallbackName}
           onChange={(event) => {
             onFallbackChange(event.target.value);
             if (event.target.value) onToggle(false);
           }}
           disabled={approved}
-          className="h-9 rounded-md border border-input bg-background px-2 text-sm disabled:opacity-50"
+          className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm disabled:opacity-50"
         >
-          <option value="">Create as new</option>
+          <option value="">{approved ? "Create as new" : "Leave uncategorized"}</option>
           {existingCategories.map((category) => (
             <option key={category.id} value={category.name}>
               {category.name}
             </option>
           ))}
         </select>
-      </div>
-      <div className="flex items-center justify-end">
-        <Switch
-          checked={approved}
-          onCheckedChange={onToggle}
-          aria-label={`Approve "${proposal.name}"`}
-        />
       </div>
     </div>
   );

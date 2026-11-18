@@ -11,6 +11,7 @@ import { ensureOllamaRunning } from "@/server/ai/ollama-manager";
 import { getAppSettings } from "@/server/db/queries/settings";
 import type { CategoryMapping } from "@/server/ai/types";
 import type { CategoryKind } from "@/lib/types";
+import { buildAICategoryInput } from "@/lib/category-options";
 
 export interface CategorizePreviewAssignment {
   transactionId: number;
@@ -102,23 +103,7 @@ export async function buildCategorizePreview(
       continue;
     }
 
-    const parentNameById = new Map<number, string>();
-    for (const category of categories) {
-      if (category.parentId === null) {
-        parentNameById.set(category.id, category.name);
-      }
-    }
-    const parentIdSet = new Set(parentNameById.keys());
-    const categoryInput = categories
-      .filter((category) => !parentIdSet.has(category.id))
-      .map((category) => ({
-        name: category.name,
-        description: category.description,
-        parentName:
-          category.parentId != null
-            ? parentNameById.get(category.parentId) ?? null
-            : null,
-      }));
+    const categoryInput = buildAICategoryInput(categories);
     const pastCorrections = getRecentCorrections(workspaceId, kind);
 
     for (let i = 0; i < ids.length; i += batchSize) {

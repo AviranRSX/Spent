@@ -41,6 +41,8 @@ import {
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { formatCurrency, formatDate } from "@/lib/formatters";
+import { getForeignOriginal } from "@/lib/currency";
+import { formatOriginalAmount } from "@/lib/trips/format";
 import {
   updateTransactionCategory,
   setTransactionKind,
@@ -568,6 +570,7 @@ export function TransactionsTable({
                             style={{ color: directionColor }}
                           >
                             {formatCurrency(txn.chargedAmount, "ILS", locale)}
+                            <OriginalAmount amount={txn.originalAmount} currency={txn.originalCurrency} />
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -769,6 +772,7 @@ export function TransactionsTable({
                             style={{ color: directionColor }}
                           >
                             {formatCurrency(txn.chargedAmount, "ILS", locale)}
+                            <OriginalAmount amount={txn.originalAmount} currency={txn.originalCurrency} />
                           </TableCell>
                           {/* Changing a row's kind is a PC-only write. */}
                           {!IS_MOBILE && (
@@ -852,5 +856,16 @@ export function TransactionsTable({
         />
       ) : null}
     </>
+  );
+}
+
+/** The amount in the currency it was charged in, under the ILS amount. */
+function OriginalAmount({ amount, currency }: { amount: number; currency: string }) {
+  const foreign = getForeignOriginal(amount, currency);
+  if (!foreign) return null;
+  return (
+    <div className="text-[11px] font-normal text-muted-foreground">
+      <span dir="ltr">{formatOriginalAmount(foreign.amount, foreign.currency)}</span>
+    </div>
   );
 }

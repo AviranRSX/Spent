@@ -25,7 +25,7 @@ registerHooks({
   },
 });
 
-const { normalizeCurrency, countryForCurrency } = await import(
+const { normalizeCurrency, countryForCurrency, getForeignOriginal } = await import(
   "../src/lib/currency.ts"
 );
 const { isOnlineTransaction } = await import(
@@ -53,6 +53,16 @@ test("normalizeCurrency maps symbols and Hebrew names to ISO codes", () => {
   for (const [raw, iso] of cases) {
     assert.equal(normalizeCurrency(raw), iso, `raw ${raw}`);
   }
+});
+
+test("getForeignOriginal returns the original amount only for foreign currencies", () => {
+  assert.deepEqual(getForeignOriginal(-42.5, "€"), { amount: -42.5, currency: "EUR" });
+  assert.deepEqual(getForeignOriginal(-12, "usd"), { amount: -12, currency: "USD" });
+  assert.equal(getForeignOriginal(-150, "ILS"), null);
+  assert.equal(getForeignOriginal(-150, "ש\"ח"), null);
+  assert.equal(getForeignOriginal(-150, ""), null);
+  assert.equal(getForeignOriginal(0, "EUR"), null);
+  assert.equal(getForeignOriginal(Number.NaN, "EUR"), null);
 });
 
 test("normalizeCurrency uppercases codes and strips bidi marks and spaces", () => {

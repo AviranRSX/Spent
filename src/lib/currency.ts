@@ -85,3 +85,18 @@ export function countryForCurrency(code: string, locale = "en"): string {
     return "";
   }
 }
+
+/**
+ * The original amount and its ISO code when a row was charged in a foreign
+ * currency, or null for local (ILS) rows. The stored raw currency is never
+ * rewritten; it is normalized here on read.
+ */
+export function getForeignOriginal(
+  originalAmount: number,
+  originalCurrency: string | null | undefined
+): { amount: number; currency: string } | null {
+  const currency = normalizeCurrency(originalCurrency);
+  if (currency === LOCAL_CURRENCY) return null;
+  if (!Number.isFinite(originalAmount) || originalAmount === 0) return null;
+  return { amount: originalAmount, currency };
+}

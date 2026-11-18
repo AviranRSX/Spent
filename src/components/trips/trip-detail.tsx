@@ -16,6 +16,7 @@ import { TripDailyChart } from "./trip-daily-chart";
 import { TripHeader } from "./trip-header";
 import { RecategorizeTravelButton } from "./trip-recategorize-button";
 import { TripMemberList } from "./trip-member-list";
+import { ExportPdfButton } from "@/components/reports/export-pdf-button";
 import { TRIP_KEYS, useInvalidateTrips } from "./use-trip-actions";
 
 interface TripDetailTabProps {
@@ -91,6 +92,7 @@ export function TripDetailTab({ tripId, onDeleted }: TripDetailTabProps) {
                 count={detail.travelRecategorizableCount}
               />
               {addLink}
+              <ExportPdfButton href={`/report/trip/${detail.trip.id}`} />
             </>
           )
         }

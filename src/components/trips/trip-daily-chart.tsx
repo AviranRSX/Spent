@@ -14,7 +14,14 @@ import { formatTripAmount, formatTripDay } from "@/lib/trips/format";
 import type { TripDailyPoint } from "@/lib/trips/types";
 import type { Locale } from "@/i18n/routing";
 
-export function TripDailyChart({ points }: { points: TripDailyPoint[] }) {
+export function TripDailyChart({
+  points,
+  animate = true,
+}: {
+  points: TripDailyPoint[];
+  /** Off in printed reports, so the bars are fully drawn when printing. */
+  animate?: boolean;
+}) {
   const t = useTranslations("trips");
   const locale = useLocale() as Locale;
   const isRtl = locale === "he";
@@ -66,7 +73,13 @@ export function TripDailyChart({ points }: { points: TripDailyPoint[] }) {
               );
             }}
           />
-          <Bar dataKey="amount" fill="var(--chart-expense)" radius={[4, 4, 0, 0]} maxBarSize={24} />
+          <Bar
+            dataKey="amount"
+            fill="var(--chart-expense)"
+            radius={[4, 4, 0, 0]}
+            maxBarSize={24}
+            isAnimationActive={animate}
+          />
         </BarChart>
       </ResponsiveContainer>
     </figure>

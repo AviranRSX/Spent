@@ -218,6 +218,7 @@ html[lang="he"] {
   --muted: oklch(0.95 0.022 85);
   --muted-foreground: oklch(0.50 0.02 75);
   --border: #ECE3D2;
+  --chart-expense: oklch(0.62 0.14 40);
   background: #fff;
   color: var(--foreground);
   print-color-adjust: exact;

@@ -1109,6 +1109,10 @@
     "loadError": "לא ניתן לטעון את הדוח.",
     "backToApp": "חזרה ל-Spent",
     "includeTransactions": "לכלול עסקאות",
-    "tripTitle": "דוח עלויות טיול"
+    "tripTitle": "דוח עלויות טיול",
+    "colDate": "תאריך",
+    "colDescription": "תיאור",
+    "colCategory": "קטגוריה",
+    "colAmount": "סכום"
   }
 }

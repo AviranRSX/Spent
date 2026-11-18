@@ -1109,6 +1109,10 @@
     "loadError": "This report could not be loaded.",
     "backToApp": "Back to Spent",
     "includeTransactions": "Include transactions",
-    "tripTitle": "Trip cost report"
+    "tripTitle": "Trip cost report",
+    "colDate": "Date",
+    "colDescription": "Description",
+    "colCategory": "Category",
+    "colAmount": "Amount"
   }
 }

@@ -22,7 +22,7 @@ import type { Locale } from "@/i18n/routing";
 import { ReportMessage, ReportSection, ReportShell } from "./report-shell";
 
 const PILL = "rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium";
-const TH = "py-1.5 text-start text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground";
+const TH = "py-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground";
 const TD = "py-1.5 align-top";
 
 export function TripReport({ tripId }: { tripId: number }) {
@@ -37,6 +37,8 @@ export function TripReport({ tripId }: { tripId: number }) {
   const detailQuery = useQuery({
     queryKey: TRIP_KEYS.detail(tripId),
     queryFn: () => getTripDetail(tripId),
+    // A deleted trip answers 404; show the error at once instead of retrying.
+    retry: false,
   });
 
   if (detailQuery.isLoading) {
@@ -104,7 +106,10 @@ export function TripReport({ tripId }: { tripId: number }) {
       </ReportSection>
 
       <ReportSection title={t("detail.chartTitle")}>
-        <TripDailyChart points={detail.daily} animate={false} />
+        {/* Side padding keeps the first and last day labels from clipping on paper. */}
+        <div className="px-4">
+          <TripDailyChart points={detail.daily} animate={false} />
+        </div>
       </ReportSection>
 
       {includeTransactions ? (
@@ -186,9 +191,9 @@ function MembersTable({ detail }: { detail: TripDetail }) {
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border">
-            <th className={`${TH} w-20`}>{tReports("colDate")}</th>
-            <th className={TH}>{tReports("colDescription")}</th>
-            <th className={`${TH} w-36`}>{tReports("colCategory")}</th>
+            <th className={`${TH} w-20 text-start`}>{tReports("colDate")}</th>
+            <th className={`${TH} text-start`}>{tReports("colDescription")}</th>
+            <th className={`${TH} w-36 text-start`}>{tReports("colCategory")}</th>
             <th className={`${TH} w-32 text-end`}>{tReports("colAmount")}</th>
           </tr>
         </thead>

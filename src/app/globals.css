@@ -205,3 +205,49 @@ html[lang="he"] {
   0% { opacity: 0; transform: translateY(8px); }
   100% { opacity: 1; transform: translateY(0); }
 }
+
+/* Print-ready reports (/report/*). The sheet always uses the light palette,
+   even when the app is in dark mode, because it is meant for paper and PDF. */
+.report-sheet {
+  color-scheme: light;
+  --background: #FCF7ED;
+  --foreground: #2C2A27;
+  --card: oklch(1 0 0);
+  --card-foreground: #2C2A27;
+  --primary: oklch(0.55 0.10 145);
+  --muted: oklch(0.95 0.022 85);
+  --muted-foreground: oklch(0.50 0.02 75);
+  --border: #ECE3D2;
+  background: #fff;
+  color: var(--foreground);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.report-sheet thead {
+  display: table-header-group;
+}
+
+.report-avoid-break,
+.report-sheet tr {
+  break-inside: avoid;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+  }
+
+  .report-sheet {
+    box-shadow: none;
+    border-radius: 0;
+    padding: 0;
+    max-width: none;
+  }
+}

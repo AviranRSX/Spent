@@ -1099,5 +1099,16 @@
       "sizeKb": "{value} KB",
       "sizeMb": "{value} MB"
     }
+  },
+  "reports": {
+    "exportPdf": "Export PDF",
+    "savePdf": "Save as PDF",
+    "printHint": "In the print dialog choose \"Save as PDF\" and turn off headers and footers.",
+    "generatedOn": "Generated with Spent on {date}",
+    "loading": "Preparing the report…",
+    "loadError": "This report could not be loaded.",
+    "backToApp": "Back to Spent",
+    "includeTransactions": "Include transactions",
+    "tripTitle": "Trip cost report"
   }
 }

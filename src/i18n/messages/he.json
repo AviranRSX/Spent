@@ -1099,5 +1099,16 @@
       "sizeKb": "‎{value} KB‎",
       "sizeMb": "‎{value} MB‎"
     }
+  },
+  "reports": {
+    "exportPdf": "ייצוא ל-PDF",
+    "savePdf": "שמירה כ-PDF",
+    "printHint": "בחלון ההדפסה בחרו \"שמירה כ-PDF\" וכבו כותרות עליונות ותחתונות.",
+    "generatedOn": "נוצר ב-Spent בתאריך {date}",
+    "loading": "מכין את הדוח…",
+    "loadError": "לא ניתן לטעון את הדוח.",
+    "backToApp": "חזרה ל-Spent",
+    "includeTransactions": "לכלול עסקאות",
+    "tripTitle": "דוח עלויות טיול"
   }
 }

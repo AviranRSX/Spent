@@ -146,10 +146,16 @@ function headerColumnMap(row) {
   return columns;
 }
 
-function signedCardAmount(value) {
-  const amount = asNumber(value);
+// Card exports list purchases as positive amounts and refunds as negative
+// ones. Stored amounts use the bank sign (money out is negative), so flip the
+// sign instead of forcing it negative, or refunds would count as spending.
+function cardAmountFromExport(amount) {
   if (amount == null) return null;
-  return amount === 0 ? 0 : -Math.abs(amount);
+  return amount === 0 ? 0 : -amount;
+}
+
+function signedCardAmount(value) {
+  return cardAmountFromExport(asNumber(value));
 }
 
 function normalizeDescription(parts) {
@@ -458,8 +464,8 @@ function parseCalStatementSheet(sheet, headerRow, sourceLabel, today, transactio
 
     const original = amountWithCurrency(rawOriginal);
     const charged = amountWithCurrency(rawCharged);
-    const originalAmount = original.amount == null ? null : original.amount === 0 ? 0 : -Math.abs(original.amount);
-    const chargedAmount = charged.amount == null ? null : charged.amount === 0 ? 0 : -Math.abs(charged.amount);
+    const originalAmount = cardAmountFromExport(original.amount);
+    const chargedAmount = cardAmountFromExport(charged.amount);
     const problems = [
       requiredDateProblem(rawDate, date, "transaction date", "Excel date"),
       requiredTextProblem(description, "merchant"),

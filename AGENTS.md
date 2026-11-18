@@ -59,6 +59,8 @@ These rules decide whether the analysis is right. Read them before touching impo
 - Every transaction has a `kind`: `expense`, `income`, or `transfer` (`src/server/lib/transfers.ts` `detectKind`).
 - **Credit card bill payments in a bank account are `transfer`, not `expense`.** The individual card purchases are already imported from the card file. Counting the bank debit too would double count. Detection uses Hebrew and English card-company patterns (`CREDIT_CARD_PAYMENT_PATTERNS`).
 - Positive amounts in a bank account are `income`. Card rows are `expense`.
+- **Card refunds are positive `expense` rows.** Card exports list purchases as positive and refunds as negative; the parsers flip the sign (`cardAmountFromExport` in `src/lib/imports/xlsx-parser.js`), never force it negative. Expense summaries sum `-charged_amount`, never `ABS(charged_amount)`, so a refund nets against its category and the month's expenses. A category can net below zero in a month with a refund and no purchase.
+- Refunds imported before this fix were stored negative. Re-importing the same card file flips them in place (`src/server/lib/legacy-card-refunds.ts`) instead of adding them again.
 - Home cash flow (income vs. expenses) and category breakdowns both use all sources (bank plus cards). See `HOME_CASH_FLOW_SOURCE_TYPE` and `HOME_CATEGORY_SOURCE_TYPE` in `src/server/lib/home-analytics.ts`.
 - A `Transfers` category exists for both expense and income. Summaries net it using signed amounts, so outgoing transfers reduce the total.
 - Only `completed` transactions count in summaries. `pending` rows are shown but excluded.

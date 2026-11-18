@@ -6,6 +6,10 @@ import {
   insertTransactions,
 } from "@/server/db/queries/transactions";
 import { computeDedupHash } from "@/server/lib/dedup";
+import {
+  adjustCountsForRepairs,
+  planLegacyRefundRepairs,
+} from "@/server/lib/legacy-card-refunds";
 import { categorizeWorkspaceTransactions } from "@/server/sync/categorization";
 import { runTripDetectionSafely } from "@/server/trips/detection";
 import { toLocalISODate } from "@/server/lib/date-utils";
@@ -39,13 +43,25 @@ function withDedup(rows: ParsedImportTransaction[]): ImportPreviewRow[] {
 
 export function previewImportRows(
   workspaceId: number,
-  rows: ParsedImportTransaction[]
+  rows: ParsedImportTransaction[],
+  templateType: ImportTemplateType
 ): { rows: ImportPreviewRow[]; duplicateCount: number } {
   const previewRows = withDedup(rows);
-  const existingCounts = countExistingDedupHashes(
+  const storedCounts = countExistingDedupHashes(
     workspaceId,
     previewRows.map((row) => row.dedupHash)
   );
+  // Refunds stored with the old forced negative sign count as already
+  // imported: committing this file flips them in place.
+  const repairs = planLegacyRefundRepairs(
+    templateType,
+    rows,
+    (hash) =>
+      storedCounts.get(hash) ??
+      countExistingDedupHashes(workspaceId, [hash]).get(hash) ??
+      0
+  );
+  const existingCounts = adjustCountsForRepairs(storedCounts, repairs);
   const batchCounts = new Map<string, number>();
   let duplicateCount = 0;
 

@@ -41,6 +41,7 @@ import {
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { formatCurrency, formatDate } from "@/lib/formatters";
+import { isMoneyIn } from "@/lib/money-direction";
 import { getForeignOriginal } from "@/lib/currency";
 import { formatOriginalAmount } from "@/lib/trips/format";
 import {
@@ -544,11 +545,11 @@ export function TransactionsTable({
                 // Phone: a stacked list so the category picker and approve stay on screen.
                 <ul className="divide-y divide-border/60">
                   {transactions.map((txn) => {
-                    const isIncome = txn.kind === "income";
-                    const directionColor = isIncome
+                    const isInflow = isMoneyIn(txn);
+                    const directionColor = isInflow
                       ? "var(--status-on-track)"
                       : "var(--status-over)";
-                    const categoryKind: Kind = isIncome ? "income" : "expense";
+                    const categoryKind: Kind = txn.kind === "income" ? "income" : "expense";
                     const categoryName = txn.categoryName
                       ? translateCategoryName(txn.categoryName, tCat)
                       : t("rowUncategorized");
@@ -663,8 +664,8 @@ export function TransactionsTable({
                   </TableHeader>
                   <TableBody>
                     {transactions.map((txn) => {
-                      const isIncome = txn.kind === "income";
-                      const directionColor = isIncome
+                      const isInflow = isMoneyIn(txn);
+                      const directionColor = isInflow
                         ? "var(--status-on-track)"
                         : "var(--status-over)";
                       const categoryKind: Kind =
@@ -691,7 +692,7 @@ export function TransactionsTable({
                           )}
                           <TableCell>
                             <div style={{ color: directionColor }}>
-                              {isIncome ? (
+                              {isInflow ? (
                                 <ArrowUpRight className="h-4 w-4" />
                               ) : (
                                 <ArrowDownRight className="h-4 w-4" />

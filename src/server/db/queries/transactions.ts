@@ -3,6 +3,10 @@ import "server-only";
 import { getDb } from "../index";
 import { LOW_CONFIDENCE_MAX } from "@/lib/transaction-review-filter";
 import { computeDedupHash } from "../../lib/dedup";
+import {
+  applyLegacyRefundRepairs,
+  planLegacyRefundRepairs,
+} from "../../lib/legacy-card-refunds";
 import { combineTransactionPageSummaryTotals } from "../../lib/transaction-summary";
 import { detectKind } from "../../lib/transfers";
 import {
@@ -87,6 +91,12 @@ export function insertTransactions(
   `);
 
   const batchInsert = db.transaction(() => {
+    const repairs = planLegacyRefundRepairs(provider, transactions, (hash) => {
+      const row = existingCountStmt.get(workspaceId, hash) as { count: number };
+      return row.count;
+    });
+    updated += applyLegacyRefundRepairs(db, workspaceId, repairs);
+
     for (const txn of transactions) {
       const hash = computeDedupHash({
         accountNumber: txn.accountNumber,
@@ -490,7 +500,7 @@ export function getMonthlySummary(
   return getDb()
     .prepare(
       `SELECT strftime('%Y-%m', date) as month,
-              SUM(ABS(charged_amount)) as amount
+              SUM(-charged_amount) as amount
        FROM transactions
        WHERE ${conditions.join(" AND ")}
        GROUP BY month
@@ -520,7 +530,7 @@ export function getTopMerchants(
   return getDb()
     .prepare(
       `SELECT description as name,
-              SUM(ABS(charged_amount)) as amount,
+              SUM(-charged_amount) as amount,
               COUNT(*) as count
        FROM transactions
        WHERE ${conditions.join(" AND ")}
@@ -554,7 +564,7 @@ export function getCategoryBreakdown(
          COALESCE(t.category_id, 0) as categoryId,
          COALESCE(c.name, 'Uncategorized') as name,
          COALESCE(c.color, '#B5B3AC') as color,
-         SUM(ABS(t.charged_amount)) as amount,
+         SUM(-t.charged_amount) as amount,
          COUNT(*) as count
        FROM transactions t
        LEFT JOIN categories c ON t.category_id = c.id
@@ -592,7 +602,7 @@ export function getCategorySpendInRange(
   return getDb()
     .prepare(
       `SELECT category_id as categoryId,
-              SUM(ABS(charged_amount)) as amount,
+              SUM(-charged_amount) as amount,
               COUNT(*) as count
        FROM transactions
        WHERE ${conditions.join(" AND ")}
@@ -662,7 +672,7 @@ export function getMonthlyCategorySpend(
       `SELECT strftime('%Y-%m', t.date) as month,
               t.category_id as categoryId,
               c.name as categoryName,
-              SUM(ABS(t.charged_amount)) as amount
+              SUM(-t.charged_amount) as amount
        FROM transactions t
        JOIN categories c ON t.category_id = c.id
        WHERE t.workspace_id = ?
@@ -686,7 +696,7 @@ export function getMonthlyBankSpend(
   return getDb()
     .prepare(
       `SELECT strftime('%Y-%m', date) as month,
-              SUM(ABS(charged_amount)) as amount
+              SUM(-charged_amount) as amount
        FROM transactions
        WHERE workspace_id = ?
          AND status = 'completed'
@@ -728,7 +738,7 @@ export function getUncategorizedSpendInRange(
   if (providers) appendProviderListFilter(conditions, values, providers);
   const row = getDb()
     .prepare(
-      `SELECT COALESCE(SUM(ABS(charged_amount)), 0) as amount,
+      `SELECT COALESCE(SUM(-charged_amount), 0) as amount,
               COUNT(*) as count
        FROM transactions
        WHERE ${conditions.join(" AND ")}`
@@ -846,7 +856,7 @@ export function getTopUncategorizedMerchant(
        FROM transactions
        WHERE ${conditions.join(" AND ")}
        GROUP BY description
-       ORDER BY SUM(ABS(charged_amount)) DESC, COUNT(*) DESC
+       ORDER BY SUM(-charged_amount) DESC, COUNT(*) DESC
        LIMIT 1`
     )
     .get(...values) as { merchant: string } | undefined;
@@ -881,8 +891,8 @@ export function getTopMerchantPerCategory(
     .prepare(
       `SELECT category_id as categoryId, description as merchant, amount
        FROM (
-         SELECT category_id, description, SUM(ABS(charged_amount)) as amount,
-                ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY SUM(ABS(charged_amount)) DESC) as rn
+         SELECT category_id, description, SUM(-charged_amount) as amount,
+                ROW_NUMBER() OVER (PARTITION BY category_id ORDER BY SUM(-charged_amount) DESC) as rn
          FROM transactions
          WHERE ${conditions.join(" AND ")}
          GROUP BY category_id, description
@@ -905,7 +915,7 @@ export function getCategorySpendByDay(
   kind: "expense" | "income" = "expense"
 ): DailySpendPoint[] {
   const amountExpr =
-    kind === "income" ? "t.charged_amount" : "ABS(t.charged_amount)";
+    kind === "income" ? "t.charged_amount" : "-t.charged_amount";
   return getDb()
     .prepare(
       `WITH RECURSIVE days(d) AS (
@@ -942,7 +952,7 @@ export function getTopMerchantsForCategory(
   limit = 8,
   kind: "expense" | "income" = "expense"
 ): TopMerchantForCategory[] {
-  const amountExpr = kind === "income" ? "charged_amount" : "ABS(charged_amount)";
+  const amountExpr = kind === "income" ? "charged_amount" : "-charged_amount";
   return getDb()
     .prepare(
       `SELECT description as merchant,
@@ -979,7 +989,7 @@ export function getPeriodTotal(
   if (params.excludeTransfers) appendTransferCategoryExclusion(conditions);
   const row = getDb()
     .prepare(
-      `SELECT COALESCE(SUM(ABS(charged_amount)), 0) as total
+      `SELECT COALESCE(SUM(-charged_amount), 0) as total
        FROM transactions
        WHERE ${conditions.join(" AND ")}`
     )
@@ -1254,7 +1264,7 @@ export function getTransactionsSummary(
 
   const expenseAgg = db
     .prepare(
-      `SELECT COALESCE(SUM(ABS(charged_amount)), 0) as total, COUNT(*) as count
+      `SELECT COALESCE(SUM(-charged_amount), 0) as total, COUNT(*) as count
        FROM transactions
        WHERE ${moneyMetricWhere} AND kind = 'expense'`
     )
@@ -1283,7 +1293,7 @@ export function getTransactionsSummary(
       .prepare(
         `${TRANSACTION_LIST_SELECT}
          WHERE ${tConditions.join(" AND ")}
-         ORDER BY ABS(t.charged_amount) DESC, t.id DESC
+         ORDER BY ${sign === "income" ? "t.charged_amount" : "-t.charged_amount"} DESC, t.id DESC
          LIMIT 1`
       )
       .get(...tValues);
@@ -1293,7 +1303,7 @@ export function getTransactionsSummary(
   const topMerchantsRows = db
     .prepare(
       `SELECT description,
-              SUM(ABS(charged_amount)) as total,
+              SUM(-charged_amount) as total,
               COUNT(*) as count
        FROM transactions
        WHERE ${moneyMetricWhere} AND kind = 'expense'

@@ -34,7 +34,8 @@ export interface ImportPreviewDependencies {
   getImportTemplateLabel(templateType: ImportTemplateType): string;
   previewImportRows(
     workspaceId: number,
-    rows: ParsedImportTransaction[]
+    rows: ParsedImportTransaction[],
+    templateType: ImportTemplateType
   ): { rows: ImportPreviewRow[]; duplicateCount: number };
 }
 
@@ -92,7 +93,8 @@ export async function previewImportWorkbooks(
 
     const preview = dependencies.previewImportRows(
       workspaceId,
-      parsed.transactions
+      parsed.transactions,
+      detection.templateType
     );
     previews.push({
       fileName: file.fileName,

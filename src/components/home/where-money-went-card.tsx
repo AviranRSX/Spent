@@ -5,7 +5,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { CardAction, CardShell } from "./card-shell";
 import { cn } from "@/lib/utils";
-import { formatSignedPercent, formatWholeCurrency } from "@/lib/formatters";
+import { formatSignedPercent, formatWholeCurrency, formatWholeSpend } from "@/lib/formatters";
 import {
   categoryDeltaVsAverage,
   foldBreakdownForDonut,
@@ -174,7 +174,7 @@ function BreakdownRow({
         </span>
         <span className="shrink-0 text-end">
           <span dir="ltr" className="block text-sm tabular-nums">
-            {formatWholeCurrency(group.amount, locale)}
+            {formatWholeSpend(group.amount, locale)}
           </span>
           <AverageComparison
             amount={group.amount}

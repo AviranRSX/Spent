@@ -22,6 +22,7 @@ import type { TransactionKindFilter } from "@/lib/api";
 import {
   addMonths,
   formatCurrency,
+  formatSpend,
   formatMonthLabel,
   getMonthRange,
 } from "@/lib/formatters";
@@ -390,7 +391,7 @@ function CreditCardCategoryOverview({
                   </span>
                 </div>
                 <div className="mt-3 font-serif text-2xl tabular-nums">
-                  {formatCurrency(category.spent, "ILS", locale)}
+                  {formatSpend(category.spent, locale)}
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
                   {t("categoryMeta", {

@@ -89,6 +89,18 @@ export function formatWholeCurrency(amount: number, locale?: Locale): string {
   return `₪${Math.round(Math.abs(amount)).toLocaleString(bcp47(locale))}`;
 }
 
+// Spend totals are positive, but refunds can leave a category below zero for
+// a period. The plain formatters drop the sign, so these keep it.
+export function formatSpend(amount: number, locale?: Locale): string {
+  const sign = amount <= -0.005 ? "−" : "";
+  return `${sign}${formatCurrency(amount, "ILS", locale)}`;
+}
+
+export function formatWholeSpend(amount: number, locale?: Locale): string {
+  const sign = Math.round(amount) < 0 ? "−" : "";
+  return `${sign}${formatWholeCurrency(amount, locale)}`;
+}
+
 /** Axis ticks: "₪12.5K", "−₪3K". */
 export function formatCompactCurrency(amount: number, locale?: Locale): string {
   const sign = amount < 0 ? "−" : "";

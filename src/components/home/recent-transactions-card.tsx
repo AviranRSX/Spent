@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { CardShell, CardAction } from "./card-shell";
 import { formatCurrency, formatDate } from "@/lib/formatters";
+import { isMoneyIn } from "@/lib/money-direction";
 import { translateCategoryName } from "@/lib/i18n-data";
 import type { HomeRecentTransaction } from "@/lib/types";
 
@@ -58,12 +59,12 @@ export function RecentTransactionsCard({ items }: Props) {
               </div>
               <span
                 className={`shrink-0 text-sm tabular-nums ${
-                  txn.kind === "income"
+                  isMoneyIn(txn)
                     ? "text-[var(--status-on-track)]"
                     : "text-foreground"
                 }`}
               >
-                {txn.kind === "income" ? "+" : "−"}
+                {isMoneyIn(txn) ? "+" : "−"}
                 {formatCurrency(txn.chargedAmount)}
               </span>
             </Link>

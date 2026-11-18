@@ -109,7 +109,7 @@ export function getCashFlow(
   };
   const expenses = db
     .prepare(
-      `SELECT COALESCE(SUM(ABS(charged_amount)), 0) as total
+      `SELECT COALESCE(SUM(-charged_amount), 0) as total
        FROM transactions t
        WHERE t.workspace_id = ? AND t.date >= ? AND t.date <= ?
          AND t.status = 'completed' AND t.kind = 'expense'
@@ -143,7 +143,7 @@ function getMonthlyCashFlowRows(
               t.kind as kind,
               CASE
                 WHEN t.kind = 'income' THEN SUM(t.charged_amount)
-                ELSE SUM(ABS(t.charged_amount))
+                ELSE SUM(-t.charged_amount)
               END as total
        FROM transactions t
        WHERE t.workspace_id = ? AND t.date >= ? AND t.date <= ?
@@ -275,7 +275,7 @@ export function getCategoryBreakdown(
 
   // Same filters as the Expenses KPI, so the groups add up to it.
   const spendStmt = db.prepare(
-    `SELECT t.category_id as categoryId, SUM(ABS(t.charged_amount)) as amount
+    `SELECT t.category_id as categoryId, SUM(-t.charged_amount) as amount
      FROM transactions t
      WHERE t.workspace_id = ? AND t.date >= ? AND t.date <= ?
        AND t.status = 'completed' AND t.kind = 'expense'
@@ -350,7 +350,7 @@ export function getSpendingStats(
             c.id as categoryId,
             c.name as name,
             c.color as color,
-            SUM(ABS(t.charged_amount)) as amount
+            SUM(-t.charged_amount) as amount
      FROM transactions t
      JOIN categories c ON t.category_id = c.id
      WHERE t.workspace_id = ?

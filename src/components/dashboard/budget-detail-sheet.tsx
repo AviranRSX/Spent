@@ -64,7 +64,8 @@ import {
   updateTransactionCategory,
   type CategoryDetail,
 } from "@/lib/api";
-import { formatCurrency, formatDate } from "@/lib/formatters";
+import { formatCurrency, formatDate, formatSpend } from "@/lib/formatters";
+import { isRefund } from "@/lib/money-direction";
 import { Switch } from "@/components/ui/switch";
 import { IS_MOBILE } from "@/lib/platform";
 import type { Category, TransactionWithCategory } from "@/lib/types";
@@ -243,7 +244,7 @@ function DetailContent({ data }: { data: CategoryDetail }) {
 
         {isTracking ? (
           <div className="mt-2 grid grid-cols-2 gap-3">
-            <Stat label="Spent" value={formatCurrency(data.spent)} />
+            <Stat label="Spent" value={formatSpend(data.spent)} />
             <Stat
               label="Typical / month"
               value={
@@ -261,7 +262,7 @@ function DetailContent({ data }: { data: CategoryDetail }) {
         ) : (
           <>
             <div className="mt-2 grid grid-cols-3 gap-3">
-              <Stat label="Spent" value={formatCurrency(data.spent)} />
+              <Stat label="Spent" value={formatSpend(data.spent)} />
               {IS_MOBILE ? (
                 <Stat
                   label={t("detailBudgetLabel")}
@@ -481,7 +482,12 @@ function DetailContent({ data }: { data: CategoryDetail }) {
                             ))}
                         </DropdownMenuContent>
                       </DropdownMenu>
-                      <div className="shrink-0 text-sm font-medium tabular-nums">
+                      <div
+                        className={`shrink-0 text-sm font-medium tabular-nums ${
+                          isRefund(t) ? "text-[var(--status-on-track)]" : ""
+                        }`}
+                      >
+                        {isRefund(t) ? "+" : ""}
                         {formatCurrency(displayAmount)}
                       </div>
                     </li>
@@ -540,7 +546,7 @@ function ChildrenBreakdownSection({
               </div>
               <div className="flex shrink-0 items-center gap-3 text-xs tabular-nums">
                 <div className="text-end">
-                  <div className="font-medium">{formatCurrency(c.spent)}</div>
+                  <div className="font-medium">{formatSpend(c.spent)}</div>
                   <div className="text-[10px] text-muted-foreground">
                     {c.budget > 0
                       ? `of ${formatCurrency(c.budget)}`
@@ -618,7 +624,8 @@ function NeedsReviewSection({
                   {t.description}
                 </div>
                 <div className="text-xs text-muted-foreground tabular-nums">
-                  {formatDate(t.date)} · {formatCurrency(displayAmount)}
+                  {formatDate(t.date)} · {isRefund(t) ? "+" : ""}
+                  {formatCurrency(displayAmount)}
                 </div>
               </div>
             <div className="flex shrink-0 items-center gap-1.5">

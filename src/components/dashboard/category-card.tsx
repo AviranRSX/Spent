@@ -30,7 +30,7 @@ import {
   RotateCcw,
   type LucideIcon,
 } from "lucide-react";
-import { formatCurrency } from "@/lib/formatters";
+import { formatCurrency, formatSpend } from "@/lib/formatters";
 import { translateCategoryName } from "@/lib/i18n-data";
 import type { CategoryWithData, BudgetStatus } from "@/lib/types";
 import type { Locale } from "@/i18n/routing";
@@ -167,7 +167,7 @@ export function CategoryCard({ data, onClick }: CategoryCardProps) {
       <div className="mt-4">
         <div className="flex items-baseline gap-1.5">
           <span className="font-serif text-3xl tabular-nums">
-            {formatCurrency(data.spent, "ILS", locale)}
+            {formatSpend(data.spent, locale)}
           </span>
           {!isTracking && data.budget > 0 && (
             <span className="font-serif text-base tabular-nums text-muted-foreground">

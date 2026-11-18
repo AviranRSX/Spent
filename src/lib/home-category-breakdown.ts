@@ -133,7 +133,9 @@ export function foldBreakdownForDonut(
   groups: HomeCategoryBreakdownGroup[],
   maxSlices: number
 ): DonutSlice[] {
-  const slices: DonutSlice[] = groups.map((group) => ({
+  // Refunds can leave a group at or below zero for the month. A pie cannot
+  // draw that, so it stays in the list but not in the donut.
+  const slices: DonutSlice[] = groups.filter((group) => group.amount > 0).map((group) => ({
     key: group.categoryId == null ? "uncategorized" : `c${group.categoryId}`,
     categoryId: group.categoryId,
     name: group.name,

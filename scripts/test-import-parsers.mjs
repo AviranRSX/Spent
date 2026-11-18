@@ -438,3 +438,98 @@ test("detects installment rows in the CAL statement export", async () => {
     ["installments", "normal"],
   );
 });
+
+// Card exports show purchases as positive amounts and refunds (credits) as
+// negative ones. The stored sign must be the opposite of the file's sign, so
+// a refund lands as a positive amount and nets against spending.
+test("keeps an Isracard refund as a positive amount", async () => {
+  const buffer = await buildOpenXmlWorkbook([
+    ["פירוט עסקאות"],
+    [],
+    ["ישראכרט"],
+    [],
+    [`כרטיס מסטרקארד המסתיים ב ${FIXTURE_ACCOUNTS.isracard_bill}`],
+    ["תאריך רכישה", "שם בית עסק", "סכום עסקה", "מטבע עסקה", "סכום חיוב", "מטבע חיוב", "מס' שובר", "פירוט נוסף"],
+    ["10.07.2026", "EXAMPLE AIRLINE", 100, "$", 360.5, "₪", "9101", ""],
+    ["12.07.2026", "EXAMPLE AIRLINE", -40, "$", -144.2, "₪", "9102", ""],
+    ["13.07.2026", "חנות לדוגמה", "-25.5", "₪", "-25.5", "₪", "9103", ""],
+  ]);
+  const result = await parseWorkbookBuffer(buffer, {
+    templateType: "isracard_bill",
+    sourceLabel: "Isracard",
+  });
+  assert.deepEqual(result.rowIssues, []);
+  assert.deepEqual(
+    result.transactions.map((t) => [t.originalAmount, t.chargedAmount]),
+    [
+      [-100, -360.5],
+      [40, 144.2],
+      [25.5, 25.5],
+    ],
+  );
+});
+
+test("keeps a Max refund as a positive amount", async () => {
+  const account = FIXTURE_ACCOUNTS.max_bill;
+  const buffer = await buildOpenXmlWorkbook([
+    ["כל המשתמשים (1)"],
+    [`${account}-max`],
+    ["07/2026"],
+    ["תאריך עסקה", "שם בית העסק", "קטגוריה", "4 ספרות אחרונות של כרטיס האשראי", "סוג עסקה", "סכום חיוב", "מטבע חיוב", "סכום עסקה מקורי", "מטבע עסקה מקורי", "תאריך חיוב", "הערות"],
+    ["02-07-2026", "חנות לדוגמה", "קניות", account, "רגילה", 80, "₪", 80, "₪", "10-08-2026"],
+    ["05-07-2026", "חנות לדוגמה", "קניות", account, "זיכוי", -80, "₪", -80, "₪", "10-08-2026"],
+  ]);
+  const result = await parseWorkbookBuffer(buffer, {
+    templateType: "max_bill",
+    sourceLabel: "Max",
+  });
+  assert.deepEqual(result.rowIssues, []);
+  assert.deepEqual(
+    result.transactions.map((t) => [t.originalAmount, t.chargedAmount]),
+    [
+      [-80, -80],
+      [80, 80],
+    ],
+  );
+});
+
+test("keeps a CAL refund as a positive amount in both export layouts", async () => {
+  const legacy = await parseWorkbookBuffer(
+    await buildOpenXmlWorkbook([
+      [`פירוט עסקאות לכרטיס ויזה המסתיים ב-${FIXTURE_ACCOUNTS.cal_bill}`],
+      [],
+      ["תאריך עסקה", "שם בית עסק", "סכום בש\"ח", "מועד חיוב", "סוג עסקה", "הערות"],
+      [excelSerial("2026-07-20"), "חנות לדוגמה", 60, excelSerial("2026-08-10"), "רגילה", ""],
+      [excelSerial("2026-07-22"), "חנות לדוגמה", -60, excelSerial("2026-08-10"), "זיכוי", ""],
+    ]),
+    { templateType: "cal_bill", sourceLabel: "CAL", today: "2026-09-01" },
+  );
+  assert.deepEqual(legacy.rowIssues, []);
+  assert.deepEqual(
+    legacy.transactions.map((t) => [t.originalAmount, t.chargedAmount]),
+    [
+      [-60, -60],
+      [60, 60],
+    ],
+  );
+
+  const statement = await parseWorkbookBuffer(
+    await buildOpenXmlWorkbook([
+      [`פירוט עסקאות לכרטיס מאסטרקארד המסתיים ב-${FIXTURE_ACCOUNTS.cal_bill}`],
+      [],
+      ["עסקאות לחיוב ב-10/08/2026: 0.00 ₪"],
+      ["תאריך\r\nעסקה", "שם בית עסק", "סכום\r\nעסקה", "סכום\r\nחיוב", "סוג\r\nעסקה", "ענף", "הערות"],
+      [excelSerial("2026-07-15"), "EXAMPLE CAFE", "€ 24.50", 95, "רגילה", "", ""],
+      [excelSerial("2026-07-16"), "EXAMPLE CAFE", "€ -24.50", -95, "זיכוי", "", ""],
+    ]),
+    { templateType: "cal_bill", sourceLabel: "CAL", today: "2026-09-01" },
+  );
+  assert.deepEqual(statement.rowIssues, []);
+  assert.deepEqual(
+    statement.transactions.map((t) => [t.originalAmount, t.chargedAmount]),
+    [
+      [-24.5, -95],
+      [24.5, 95],
+    ],
+  );
+});

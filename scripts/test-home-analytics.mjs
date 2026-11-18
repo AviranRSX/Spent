@@ -319,6 +319,10 @@ test("KPI deltas use percent, shekels and points with the right direction", asyn
 
 test("formatters render month keys and compact or signed money", async () => {
   const f = await import("../src/lib/formatters.ts");
+  assert.equal(f.formatSpend(-42.75, "en"), "−₪42.75");
+  assert.equal(f.formatSpend(42.75, "en"), "₪42.75");
+  assert.equal(f.formatWholeSpend(-200, "en"), "−₪200");
+  assert.equal(f.formatWholeSpend(-0.2, "en"), "₪0");
 
   assert.equal(f.formatMonthKey("2026-10", "en", "short"), "Oct 2026");
   assert.equal(f.formatMonthKey("2026-01", "en", "long", false), "January");
@@ -844,4 +848,62 @@ test("recent transactions for a past month stop at the end of that month", async
   const rows = getRecentTransactionsForHome(workspaceId, 3, "2026-08-31");
 
   assert.deepEqual(rows.map((row) => row.date), ["2026-08-20", "2026-08-14", "2026-08-12"]);
+});
+
+test("card refunds net against expenses and their category", async () => {
+  const { getDb } = await import("../src/server/db/index.ts");
+  const { getCashFlow, getCategoryBreakdown } = await import("../src/server/db/queries/home.ts");
+  const { createWorkspace } = await import("../src/server/db/queries/workspaces.ts");
+  const { getCategoryByName } = await import("../src/server/db/queries/categories.ts");
+  const { buildHomeMonthRange } = await import("../src/lib/home-month.ts");
+  const db = getDb();
+  const ws = createWorkspace("Refund netting");
+  const flights = getCategoryByName(ws.id, "Flights", "expense");
+  const groceries = getCategoryByName(ws.id, "Groceries", "expense");
+  const syncRunId = db
+    .prepare(
+      `INSERT INTO sync_runs (workspace_id, provider, started_at, status, scrape_from_date)
+       VALUES (?, 'test', '2026-03-01', 'completed', '2026-03-01')`
+    )
+    .run(ws.id).lastInsertRowid;
+  const insert = db.prepare(
+    `INSERT INTO transactions
+       (workspace_id, account_number, date, processed_date, original_amount,
+        original_currency, charged_amount, description, type, status,
+        provider, sync_run_id, dedup_hash, kind, category_id)
+     VALUES (?, 'acct', ?, ?, ?, 'ILS', ?, ?, 'normal', 'completed', 'isracard_bill', ?, ?, 'expense', ?)`
+  );
+  const rows = [
+    // March: a flight, part of it refunded, and groceries.
+    ["2026-03-02", -900, "Example Airline", flights.id],
+    ["2026-03-20", 300, "Example Airline", flights.id],
+    ["2026-03-05", -500, "Example Market", groceries.id],
+    // April: only a refund for the March flight.
+    ["2026-04-03", 200, "Example Airline", flights.id],
+    ["2026-04-04", -100, "Example Market", groceries.id],
+  ];
+  rows.forEach(([date, amount, description, categoryId], index) => {
+    insert.run(ws.id, date, date, amount, amount, description, syncRunId, `refund-${index}`, categoryId);
+  });
+
+  assert.deepEqual(getCashFlow(ws.id, "2026-03-01", "2026-03-31"), {
+    income: 0,
+    expenses: 1100,
+    net: -1100,
+  });
+
+  const now = new Date("2026-06-15T12:00:00");
+  const march = getCategoryBreakdown(ws.id, buildHomeMonthRange("2026-03", now));
+  assert.equal(march.total, 1100);
+  const marchFlights = march.groups.find((g) => g.categoryIds.includes(flights.id));
+  assert.equal(marchFlights.amount, 600);
+
+  const april = getCategoryBreakdown(ws.id, buildHomeMonthRange("2026-04", now));
+  assert.equal(april.total, -100);
+  const aprilFlights = april.groups.find((g) => g.categoryIds.includes(flights.id));
+  assert.equal(aprilFlights.amount, -200);
+
+  const { foldBreakdownForDonut } = await import("../src/lib/home-category-breakdown.ts");
+  const slices = foldBreakdownForDonut(april.groups, 6);
+  assert.deepEqual(slices.map((slice) => slice.amount), [100]);
 });

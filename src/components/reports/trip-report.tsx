@@ -10,6 +10,7 @@ import { TRIP_KEYS } from "@/components/trips/use-trip-actions";
 import { getTripDetail } from "@/lib/api";
 import { translateCategoryName } from "@/lib/i18n-data";
 import { redactSensitiveDigits } from "@/lib/reports/redact";
+import { joinReportParts } from "@/lib/reports/title";
 import {
   formatOriginalAmount,
   formatTripAmount,
@@ -58,9 +59,13 @@ export function TripReport({ tripId }: { tripId: number }) {
   const detail = detailQuery.data;
   const { trip } = detail;
   const dates = formatTripDates(trip.startDate, trip.endDate, locale);
-  const subtitle = [trip.country, dates, t("days", { count: detail.days }), trip.currency]
-    .filter(Boolean)
-    .join(" · ");
+  const subtitle = joinReportParts([
+    tReports("tripTitle"),
+    trip.country,
+    dates,
+    t("days", { count: detail.days }),
+    trip.currency,
+  ]);
 
   const setIncludeTransactions = (on: boolean) => {
     const params = new URLSearchParams(searchParams.toString());
@@ -73,7 +78,7 @@ export function TripReport({ tripId }: { tripId: number }) {
   return (
     <ReportShell
       title={trip.name}
-      subtitle={`${tReports("tripTitle")} · ${subtitle}`}
+      subtitle={subtitle}
       documentTitleParts={["Spent", trip.name, dates]}
       options={
         <label className="flex cursor-pointer items-center gap-2 text-sm">
@@ -108,7 +113,8 @@ export function TripReport({ tripId }: { tripId: number }) {
       <ReportSection title={t("detail.chartTitle")}>
         {/* Side padding keeps the first and last day labels from clipping on paper. */}
         <div className="px-4">
-          <TripDailyChart points={detail.daily} animate={false} />
+          {/* 640px fits the A4 content width (182mm, about 688px) minus padding. */}
+          <TripDailyChart points={detail.daily} animate={false} fixedWidth={640} />
         </div>
       </ReportSection>
 
@@ -140,11 +146,20 @@ function BreakdownTable({ slices }: { slices: TripCategorySlice[] }) {
   const tCat = useTranslations("categoriesSeeded");
   const locale = useLocale() as Locale;
 
+  const tReports = useTranslations("reports");
   if (slices.length === 0) {
     return <p className="text-sm text-muted-foreground">{t("detail.noMembers")}</p>;
   }
   return (
     <table className="w-full text-sm">
+      <thead>
+        <tr className="border-b border-border">
+          <th className={`${TH} text-start`}>{tReports("colCategory")}</th>
+          <th className={`${TH} text-end`}>{tReports("colPurchases")}</th>
+          <th className={`${TH} w-16 text-end`}>{tReports("colShare")}</th>
+          <th className={`${TH} w-28 text-end`}>{tReports("colAmount")}</th>
+        </tr>
+      </thead>
       <tbody>
         {slices.map((slice) => {
           const name = slice.name ? translateCategoryName(slice.name, tCat) : t("detail.uncategorized");

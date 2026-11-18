@@ -17,10 +17,16 @@ import type { Locale } from "@/i18n/routing";
 export function TripDailyChart({
   points,
   animate = true,
+  fixedWidth,
 }: {
   points: TripDailyPoint[];
   /** Off in printed reports, so the bars are fully drawn when printing. */
   animate?: boolean;
+  /**
+   * Pixel width for printed reports. A responsive chart keeps whatever width
+   * it measured on screen, which can be wider than the paper.
+   */
+  fixedWidth?: number;
 }) {
   const t = useTranslations("trips");
   const locale = useLocale() as Locale;
@@ -35,7 +41,7 @@ export function TripDailyChart({
 
   return (
     <figure className="m-0 h-56 w-full" aria-label={t("detail.chartLabel", { from: first, to: last })}>
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width={fixedWidth ?? "100%"} height="100%">
         <BarChart data={data} margin={{ top: 8, right: 4, bottom: 0, left: 4 }}>
           <CartesianGrid vertical={false} stroke="var(--border)" />
           {/* A manual member long after the trip stretches the series; the

@@ -1113,6 +1113,8 @@
     "colDate": "Date",
     "colDescription": "Description",
     "colCategory": "Category",
-    "colAmount": "Amount"
+    "colAmount": "Amount",
+    "colPurchases": "Purchases",
+    "colShare": "Share"
   }
 }

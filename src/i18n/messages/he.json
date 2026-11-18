@@ -1113,6 +1113,8 @@
     "colDate": "תאריך",
     "colDescription": "תיאור",
     "colCategory": "קטגוריה",
-    "colAmount": "סכום"
+    "colAmount": "סכום",
+    "colPurchases": "רכישות",
+    "colShare": "חלק"
   }
 }

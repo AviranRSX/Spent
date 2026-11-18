@@ -235,13 +235,16 @@ html[lang="he"] {
 }
 
 @media print {
+  /* A named page would force a blank page after the report, so the A4 size
+     and margins apply to any printed page. The white background below is
+     scoped to report pages. */
   @page {
     size: A4;
     margin: 14mm;
   }
 
-  html,
-  body {
+  html:has(.report-sheet),
+  body:has(.report-sheet) {
     background: #fff !important;
   }
 

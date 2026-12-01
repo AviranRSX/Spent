@@ -177,3 +177,20 @@ describe("parseEntryInput", () => {
     assert.equal(parseEntryInput(null).ok, false);
   });
 });
+
+describe("money direction", async () => {
+  const { isMoneyIn } = await import("@/lib/money-direction");
+
+  test("a negative row in a signed income category reads as money out", () => {
+    assert.equal(isMoneyIn({ kind: "income", chargedAmount: -250 }), false);
+  });
+
+  test("positive income and card refunds read as money in", () => {
+    assert.equal(isMoneyIn({ kind: "income", chargedAmount: 3000 }), true);
+    assert.equal(isMoneyIn({ kind: "expense", chargedAmount: 40 }), true);
+  });
+
+  test("purchases read as money out", () => {
+    assert.equal(isMoneyIn({ kind: "expense", chargedAmount: -40 }), false);
+  });
+});

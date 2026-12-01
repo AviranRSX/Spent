@@ -65,7 +65,7 @@ import {
   type CategoryDetail,
 } from "@/lib/api";
 import { formatCurrency, formatDate, formatSpend } from "@/lib/formatters";
-import { isRefund } from "@/lib/money-direction";
+import { isIncomeReversal, isRefund } from "@/lib/money-direction";
 import { Switch } from "@/components/ui/switch";
 import { IS_MOBILE } from "@/lib/platform";
 import type { Category, TransactionWithCategory } from "@/lib/types";
@@ -509,6 +509,7 @@ function DetailContent({ data }: { data: CategoryDetail }) {
                         }`}
                       >
                         {isRefund(t) ? "+" : ""}
+                        {!isMixedTransferDetail && isIncomeReversal(t) ? "−" : ""}
                         {formatCurrency(displayAmount)}
                       </div>
                     </li>

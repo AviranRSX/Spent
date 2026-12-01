@@ -258,7 +258,7 @@ function appendAccountNumbersFilter(
     ),
   ];
   if (cleanAccountNumbers.length === 0) return;
-  const col = `${columnPrefix}account_number`;
+  const col = `TRIM(${columnPrefix}account_number)`;
   const placeholders = cleanAccountNumbers.map(() => "?").join(",");
   conditions.push(`${col} IN (${placeholders})`);
   for (const accountNumber of cleanAccountNumbers) values.push(accountNumber);
@@ -383,6 +383,14 @@ export function queryTransactions(
   };
 }
 
+export interface TransactionAccount {
+  accountNumber: string;
+  provider: string;
+  /** Nickname of the linked scraper credential, if any. */
+  label: string | null;
+}
+
+/** Distinct (account number, provider) pairs, for the account and card filters. */
 export function listTransactionAccountNumbers(
   workspaceId: number,
   params: {
@@ -390,36 +398,38 @@ export function listTransactionAccountNumbers(
     to?: string;
     sourceType?: TransactionSourceType;
   } = {}
-): string[] {
+): TransactionAccount[] {
   const conditions = [
-    "workspace_id = ?",
-    "account_number IS NOT NULL",
-    "TRIM(account_number) != ''",
+    "t.workspace_id = ?",
+    "t.account_number IS NOT NULL",
+    "TRIM(t.account_number) != ''",
   ];
   const values: (string | number)[] = [workspaceId];
 
   if (params.from) {
-    conditions.push("date >= ?");
+    conditions.push("t.date >= ?");
     values.push(params.from);
   }
   if (params.to) {
-    conditions.push("date <= ?");
+    conditions.push("t.date <= ?");
     values.push(params.to);
   }
 
   const providers = providersForSourceType(params.sourceType);
-  if (providers) appendProviderListFilter(conditions, values, providers);
+  if (providers) appendProviderListFilter(conditions, values, providers, "t.");
 
-  const rows = getDb()
+  return getDb()
     .prepare(
-      `SELECT DISTINCT account_number as accountNumber
-       FROM transactions
+      `SELECT TRIM(t.account_number) AS accountNumber, t.provider AS provider,
+              MAX(NULLIF(TRIM(bc.label), '')) AS label
+       FROM transactions t
+       LEFT JOIN bank_credentials bc
+         ON bc.id = t.credential_id AND bc.workspace_id = t.workspace_id
        WHERE ${conditions.join(" AND ")}
-       ORDER BY account_number COLLATE NOCASE ASC`
+       GROUP BY TRIM(t.account_number), t.provider
+       ORDER BY t.provider ASC, TRIM(t.account_number) COLLATE NOCASE ASC`
     )
-    .all(...values) as { accountNumber: string }[];
-
-  return rows.map((row) => row.accountNumber);
+    .all(...values) as TransactionAccount[];
 }
 
 export function getUncategorizedTransactionIds(workspaceId: number): number[] {

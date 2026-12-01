@@ -301,6 +301,13 @@ export function getTransactions(params: {
   );
 }
 
+export interface TransactionAccount {
+  accountNumber: string;
+  provider: string;
+  /** Nickname of the linked scraper credential, if any. */
+  label: string | null;
+}
+
 export function getTransactionAccountNumbers(params: {
   from?: string;
   to?: string;
@@ -310,7 +317,7 @@ export function getTransactionAccountNumbers(params: {
   Object.entries(params).forEach(([key, value]) => {
     if (value !== undefined) searchParams.set(key, String(value));
   });
-  return fetchJSON<string[]>(
+  return fetchJSON<TransactionAccount[]>(
     `/api/transactions/account-numbers?${searchParams}`
   );
 }

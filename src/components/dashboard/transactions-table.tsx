@@ -40,12 +40,14 @@ import {
   Wallet,
   Tags,
   Repeat,
+  type LucideIcon,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { formatCurrency, formatDate } from "@/lib/formatters";
 import { isMoneyIn } from "@/lib/money-direction";
 import { getForeignOriginal } from "@/lib/currency";
 import { formatOriginalAmount } from "@/lib/trips/format";
+import type { TransactionAccount } from "@/lib/api";
 import {
   updateTransactionCategory,
   setTransactionKind,
@@ -81,11 +83,8 @@ import type { SortOrder, TransactionSortField } from "@/lib/transaction-sort";
 import { cn } from "@/lib/utils";
 import { IS_MOBILE } from "@/lib/platform";
 import { ProviderBadge } from "@/components/setup/provider-badge";
-import type {
-  TransactionWithCategory,
-  Category,
-  Integration,
-} from "@/lib/types";
+import { getTransactionProviderLabel } from "@/lib/transaction-source-types";
+import type { TransactionWithCategory, Category } from "@/lib/types";
 import { BANK_PROVIDERS } from "@/lib/types";
 import type { Locale } from "@/i18n/routing";
 
@@ -95,14 +94,18 @@ interface TransactionsTableProps {
   transactions: TransactionWithCategory[];
   total: number;
   categories: Category[];
-  integrations: Integration[];
+  /** Accounts (bank accounts or card last-4 digits) offered in the account filter. */
+  accountOptions: TransactionAccount[];
   loading: boolean;
   search: string;
   onSearchChange: (search: string) => void;
   categoryFilter: number[];
   onCategoryFilterChange: (categoryIds: number[]) => void;
-  accountFilter: number[];
-  onAccountFilterChange: (credentialIds: number[]) => void;
+  accountFilter: string[];
+  onAccountFilterChange: (accountNumbers: string[]) => void;
+  /** Defaults to "Account"; the credit card view calls it "Card". */
+  accountFilterLabel?: string;
+  accountFilterIcon?: LucideIcon;
   page: number;
   onPageChange: (page: number) => void;
   sortField: TransactionSortField;
@@ -118,7 +121,7 @@ export function TransactionsTable({
   transactions,
   total,
   categories,
-  integrations,
+  accountOptions: accountChoices,
   loading,
   search,
   onSearchChange,
@@ -126,6 +129,8 @@ export function TransactionsTable({
   onCategoryFilterChange,
   accountFilter,
   onAccountFilterChange,
+  accountFilterLabel,
+  accountFilterIcon = Wallet,
   page,
   onPageChange,
   sortField,
@@ -275,33 +280,35 @@ export function TransactionsTable({
     moveBack: groups.moveBack,
   });
 
-  const accountOptions = integrations
-    .map((integration) => {
-      const info = BANK_PROVIDERS.find((b) => b.id === integration.provider);
-      const providerName = translateProviderName(
-        integration.provider,
-        info?.name ?? integration.provider,
-        tBanks
-      );
-      const { primary } = getAccountDisplayLabel(
-        providerName,
-        integration.label
-      );
-      return { integration, info, providerName, primary };
+  const accountOptions = accountChoices
+    .map((account) => {
+      const info = BANK_PROVIDERS.find((b) => b.id === account.provider);
+      const providerName =
+        getTransactionProviderLabel(account.provider) ??
+        translateProviderName(account.provider, info?.name ?? account.provider, tBanks);
+      const { primary } = getAccountDisplayLabel(providerName, account.label);
+      return { account, info, primary };
     })
-    .sort((a, b) => a.primary.localeCompare(b.primary));
+    .sort(
+      (a, b) =>
+        a.primary.localeCompare(b.primary) ||
+        a.account.accountNumber.localeCompare(b.account.accountNumber)
+    );
 
-  const showAccountFilter = accountOptions.length > 1;
+  // An active filter stays visible even if its account left the list.
+  const showAccountFilter = accountOptions.length > 1 || accountFilter.length > 0;
 
-  const toggleFilterId = (ids: number[], id: number): number[] =>
-    ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+  const toggleAccountNumber = (accountNumber: string) =>
+    onAccountFilterChange(
+      accountFilter.includes(accountNumber)
+        ? accountFilter.filter((x) => x !== accountNumber)
+        : [...accountFilter, accountNumber]
+    );
 
-  const accountLabels = accountFilter
-    .map(
-      (id) =>
-        accountOptions.find((o) => o.integration.id === id)?.primary
-    )
-    .filter((name): name is string => name != null);
+  const accountLabels = accountFilter.map((accountNumber) => {
+    const option = accountOptions.find((o) => o.account.accountNumber === accountNumber);
+    return option ? `${option.primary} ${accountNumber}` : accountNumber;
+  });
 
   const accountDisplayValue = formatMultiFilterDisplay(
     accountLabels,
@@ -334,7 +341,9 @@ export function TransactionsTable({
       categories.flatMap((c) => getCategoryDescendantIds(c.id, categories))
     ),
   ];
-  const allAccountIds = accountOptions.map((o) => o.integration.id);
+  const allAccountNumbers = [
+    ...new Set(accountOptions.map((o) => o.account.accountNumber)),
+  ];
 
   const renderCategoryFilterOptions = (
     parentId: number | null,
@@ -484,24 +493,29 @@ export function TransactionsTable({
               />
               {showAccountFilter ? (
                 <TransactionMultiFilter
-                  label={t("filterAccount")}
-                  icon={Wallet}
+                  label={accountFilterLabel ?? t("filterAccount")}
+                  icon={accountFilterIcon}
                   displayValue={accountDisplayValue}
                   triggerClassName="w-[200px]"
                   selectAllLabel={t("filterSelectAll")}
                   clearLabel={t("filterClearSelection")}
-                  onSelectAll={() => onAccountFilterChange(allAccountIds)}
-                  onClear={() => onAccountFilterChange([])}
+                  onSelectAll={() => {
+                    onAccountFilterChange(allAccountNumbers);
+                    onPageChange(0);
+                  }}
+                  onClear={() => {
+                    onAccountFilterChange([]);
+                    onPageChange(0);
+                  }}
                 >
-                  {accountOptions.map(({ integration, info, primary }) => (
+                  {accountOptions.map(({ account, info, primary }) => (
                     <MultiFilterOption
-                      key={integration.id}
-                      selected={accountFilter.includes(integration.id)}
-                      onToggle={() =>
-                        onAccountFilterChange(
-                          toggleFilterId(accountFilter, integration.id)
-                        )
-                      }
+                      key={`${account.provider}:${account.accountNumber}`}
+                      selected={accountFilter.includes(account.accountNumber)}
+                      onToggle={() => {
+                        toggleAccountNumber(account.accountNumber);
+                        onPageChange(0);
+                      }}
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         {info ? (
@@ -514,6 +528,12 @@ export function TransactionsTable({
                           />
                         ) : null}
                         <span className="truncate">{primary}</span>
+                        <span
+                          dir="ltr"
+                          className="ms-auto shrink-0 text-xs tabular-nums text-muted-foreground"
+                        >
+                          {account.accountNumber}
+                        </span>
                       </div>
                     </MultiFilterOption>
                   ))}

@@ -16,8 +16,8 @@ import { WidgetsRow } from "./widgets-row";
 import {
   getCategories,
   getTransactions,
+  getTransactionAccountNumbers,
   getTransactionsSummary,
-  listIntegrations,
 } from "@/lib/api";
 import type { TransactionKindFilter } from "@/lib/api";
 import { expandCategoryFilterIds } from "@/lib/transaction-filters";
@@ -62,7 +62,7 @@ export function TransactionsPage() {
   const [categoryFilter, setCategoryFilter] = useState<number[]>(
     initialFilters.categoryIds
   );
-  const [accountFilter, setAccountFilter] = useState<number[]>([]);
+  const [accountFilter, setAccountFilter] = useState<string[]>([]);
   const [page, setPage] = useState(0);
   const [kind, setKind] = useState<TransactionKindFilter>(
     initialFilters.kind ?? "expense"
@@ -89,9 +89,10 @@ export function TransactionsPage() {
     queryKey: ["categories"],
     queryFn: () => getCategories(),
   });
-  const integrationsQuery = useQuery({
-    queryKey: ["integrations"],
-    queryFn: () => listIntegrations(),
+  // Every account the workspace has, not just this month's, so the list stays put while paging months.
+  const accountsQuery = useQuery({
+    queryKey: ["transaction-account-numbers", "all"],
+    queryFn: () => getTransactionAccountNumbers({}),
   });
 
   const expandedCategoryIds = expandCategoryFilterIds(
@@ -120,7 +121,7 @@ export function TransactionsPage() {
         to,
         search: search || undefined,
         categoryIds: expandedCategoryIds,
-        credentialIds:
+        accountNumbers:
           accountFilter.length > 0 ? accountFilter : undefined,
         limit: 50,
         offset: page * 50,
@@ -271,7 +272,7 @@ export function TransactionsPage() {
           transactions={transactionsQuery.data?.transactions ?? []}
           total={transactionsQuery.data?.total ?? 0}
           categories={categoriesQuery.data ?? []}
-          integrations={integrationsQuery.data ?? []}
+          accountOptions={accountsQuery.data ?? []}
           loading={tableInitialLoading}
           isFetching={transactionsQuery.isFetching}
           sortField={sortField}

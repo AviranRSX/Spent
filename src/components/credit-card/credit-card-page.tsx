@@ -27,14 +27,7 @@ import {
   getMonthRange,
 } from "@/lib/formatters";
 import { translateCategoryName } from "@/lib/i18n-data";
-import {
-  expandCategoryFilterIds,
-  formatMultiFilterDisplay,
-} from "@/lib/transaction-filters";
-import {
-  MultiFilterOption,
-  TransactionMultiFilter,
-} from "@/components/transactions/transaction-multi-filter";
+import { expandCategoryFilterIds } from "@/lib/transaction-filters";
 import {
   nextSortState,
   type SortOrder,
@@ -144,14 +137,11 @@ export function CreditCardPage() {
       kind === "income" ? getCategories("income") : getCategories("expense"),
   });
 
+  // Every card the workspace has, not just this month's, so the list stays put while paging months.
   const cardNumbersQuery = useQuery({
-    queryKey: ["transaction-account-numbers", from, to, CREDIT_CARD_SOURCE_TYPE],
+    queryKey: ["transaction-account-numbers", CREDIT_CARD_SOURCE_TYPE],
     queryFn: () =>
-      getTransactionAccountNumbers({
-        from,
-        to,
-        sourceType: CREDIT_CARD_SOURCE_TYPE,
-      }),
+      getTransactionAccountNumbers({ sourceType: CREDIT_CARD_SOURCE_TYPE }),
   });
 
   const pendingReviewActive = isPendingReviewFilter(reviewFilter);
@@ -159,21 +149,6 @@ export function CreditCardPage() {
     summaryQuery.isPending && summaryQuery.data === undefined;
   const tableInitialLoading =
     transactionsQuery.isPending && transactionsQuery.data === undefined;
-  const cardNumberOptions = cardNumbersQuery.data ?? [];
-  const cardNumberDisplayValue = formatMultiFilterDisplay(
-    cardNumberFilter,
-    tx("filterAny"),
-    (count) => tx("filterSelectedCount", { count })
-  );
-  const toggleCardNumber = (cardNumber: string) => {
-    setCardNumberFilter((current) =>
-      current.includes(cardNumber)
-        ? current.filter((value) => value !== cardNumber)
-        : [...current, cardNumber]
-    );
-    setPage(0);
-  };
-
   return (
     <>
       <PageHeader
@@ -240,48 +215,6 @@ export function CreditCardPage() {
             })}
           </div>
 
-          {cardNumberOptions.length > 0 ? (
-            <TransactionMultiFilter
-              label={t("filterCard")}
-              icon={CreditCard}
-              displayValue={cardNumberDisplayValue}
-              triggerClassName="w-[180px]"
-              selectAllLabel={tx("filterSelectAll")}
-              clearLabel={tx("filterClearSelection")}
-              onSelectAll={() => {
-                setCardNumberFilter(cardNumberOptions);
-                setPage(0);
-              }}
-              onClear={() => {
-                setCardNumberFilter([]);
-                setPage(0);
-              }}
-            >
-              {cardNumberOptions.map((cardNumber) => (
-                <MultiFilterOption
-                  key={cardNumber}
-                  selected={cardNumberFilter.includes(cardNumber)}
-                  onToggle={() => toggleCardNumber(cardNumber)}
-                >
-                  <span className="tabular-nums">{cardNumber}</span>
-                </MultiFilterOption>
-              ))}
-            </TransactionMultiFilter>
-          ) : null}
-
-          {cardNumberFilter.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => {
-                setCardNumberFilter([]);
-                setPage(0);
-              }}
-              className="inline-flex h-9 items-center rounded-full px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            >
-              {tx("filterClear")}
-            </button>
-          ) : null}
-
           {pendingReviewActive ? (
             <button
               type="button"
@@ -306,7 +239,7 @@ export function CreditCardPage() {
           transactions={transactionsQuery.data?.transactions ?? []}
           total={transactionsQuery.data?.total ?? 0}
           categories={categoriesQuery.data ?? []}
-          integrations={[]}
+          accountOptions={cardNumbersQuery.data ?? []}
           loading={tableInitialLoading}
           isFetching={transactionsQuery.isFetching}
           sortField={sortField}
@@ -324,8 +257,10 @@ export function CreditCardPage() {
             setCategoryFilter(ids);
             setPage(0);
           }}
-          accountFilter={[]}
-          onAccountFilterChange={() => undefined}
+          accountFilter={cardNumberFilter}
+          onAccountFilterChange={setCardNumberFilter}
+          accountFilterLabel={t("filterCard")}
+          accountFilterIcon={CreditCard}
           page={page}
           onPageChange={setPage}
           showAccountNumber

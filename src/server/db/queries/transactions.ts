@@ -7,6 +7,10 @@ import {
   applyLegacyRefundRepairs,
   planLegacyRefundRepairs,
 } from "../../lib/legacy-card-refunds";
+import {
+  applyIdentifierUpgrades,
+  planPartialIdentifierMatches,
+} from "../../lib/partial-identifiers";
 import { combineTransactionPageSummaryTotals } from "../../lib/transaction-summary";
 import { detectKind } from "../../lib/transfers";
 import { normalizeMerchant } from "../../lib/merchant-normalization";
@@ -99,7 +103,18 @@ export function insertTransactions(
     });
     updated += applyLegacyRefundRepairs(db, workspaceId, repairs);
 
-    for (const txn of transactions) {
+    const storedCount = (hash: string) =>
+      (existingCountStmt.get(workspaceId, hash) as { count: number }).count;
+    const partial = planPartialIdentifierMatches(
+      db,
+      workspaceId,
+      provider,
+      transactions,
+      storedCount
+    );
+    updated += applyIdentifierUpgrades(db, workspaceId, partial.upgrades, storedCount);
+
+    for (const txn of partial.transactions) {
       const hash = computeDedupHash({
         accountNumber: txn.accountNumber,
         date: txn.date,

@@ -59,6 +59,7 @@ scripts/test-*
 !scripts/test-import-detection.mjs
 !scripts/test-import-preview-orchestration.mjs
 !scripts/test-import-refund-repair.mjs
+!scripts/test-import-partial-identifiers.mjs
 !scripts/test-trips.mjs
 !scripts/test-trips-db.mjs
 !scripts/test-real-estate.mjs

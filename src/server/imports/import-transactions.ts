@@ -10,6 +10,11 @@ import {
   adjustCountsForRepairs,
   planLegacyRefundRepairs,
 } from "@/server/lib/legacy-card-refunds";
+import {
+  adjustCountsForUpgrades,
+  planPartialIdentifierMatches,
+} from "@/server/lib/partial-identifiers";
+import { getDb } from "@/server/db/index";
 import { categorizeWorkspaceTransactions } from "@/server/sync/categorization";
 import { runTripDetectionSafely } from "@/server/trips/detection";
 import { toLocalISODate } from "@/server/lib/date-utils";
@@ -46,10 +51,22 @@ export function previewImportRows(
   rows: ParsedImportTransaction[],
   templateType: ImportTemplateType
 ): { rows: ImportPreviewRow[]; duplicateCount: number } {
-  const previewRows = withDedup(rows);
-  const storedCounts = countExistingDedupHashes(
+  const storedCount = (hash: string) =>
+    countExistingDedupHashes(workspaceId, [hash]).get(hash) ?? 0;
+  const partial = planPartialIdentifierMatches(
+    getDb(),
     workspaceId,
-    previewRows.map((row) => row.dedupHash)
+    templateType,
+    rows,
+    storedCount
+  );
+  const previewRows = withDedup(partial.transactions);
+  const storedCounts = adjustCountsForUpgrades(
+    countExistingDedupHashes(
+      workspaceId,
+      previewRows.map((row) => row.dedupHash)
+    ),
+    partial.upgrades
   );
   // Refunds stored with the old forced negative sign count as already
   // imported: committing this file flips them in place.

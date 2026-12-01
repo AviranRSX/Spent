@@ -25,9 +25,15 @@ const categories = await import("../src/server/api-handlers/categories.ts");
 const trips = await import("../src/server/api-handlers/trips.ts");
 const workspaces = await import("../src/server/api-handlers/workspaces.ts");
 const integrations = await import("../src/server/api-handlers/integrations.ts");
+const realEstate = await import("../src/server/api-handlers/real-estate.ts");
+const properties = await import("../src/server/db/queries/properties.ts");
 
 const native = getDb();
 const { workspaceId, transactionIds } = await seedSyntheticWorkspace(native);
+const property = properties.createProperty(workspaceId, { name: "Synthetic flat", purchaseDate: "2026-01-10" });
+properties.addPropertyEntry(workspaceId, property.id, {
+  date: "2026-01-10", type: "purchase", amount: -500000, description: "Synthetic purchase",
+});
 
 const fixedNow = new Date();
 const pad = (n) => String(n).padStart(2, "0");
@@ -81,6 +87,7 @@ const CASES = [
   ["memberships empty", "/api/trips/memberships", {}, (c) => trips.getTripMembershipsHandler(c)],
   ["workspaces", "/api/workspaces", {}, (c) => workspaces.listWorkspacesHandler(c)],
   ["integrations", "/api/integrations", {}, (c) => integrations.listIntegrationsHandler(c)],
+  ["real estate", "/api/real-estate", {}, (c) => realEstate.getRealEstateHandler(c)],
 ];
 
 const ROUTES = {
@@ -98,6 +105,7 @@ const ROUTES = {
   "trips/memberships": () => import("../src/app/api/trips/memberships/route.ts"),
   workspaces: () => import("../src/app/api/workspaces/route.ts"),
   integrations: () => import("../src/app/api/integrations/route.ts"),
+  "real-estate": () => import("../src/app/api/real-estate/route.ts"),
 };
 
 function routeKey(url) {

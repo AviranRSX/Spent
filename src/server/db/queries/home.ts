@@ -2,6 +2,8 @@ import "server-only";
 
 import { getDb } from "../index";
 import { getWorkspaceSetting } from "./settings";
+import { getEndingRules } from "./categorization-rules";
+import { toLocalISODate } from "../../lib/date-utils";
 import { daysUntil, nextPayday } from "../../lib/pace";
 import {
   buildCashFlowAverages,
@@ -427,7 +429,8 @@ export function getRecentTransactionsForHome(
 
 export function getNeedsAttentionCounts(
   workspaceId: number,
-  range?: { from: string; to: string }
+  range?: { from: string; to: string },
+  today: string = toLocalISODate(new Date())
 ): HomeNeedsAttention {
   const db = getDb();
   const rangeSql = range ? " AND date >= ? AND date <= ?" : "";
@@ -453,6 +456,8 @@ export function getNeedsAttentionCounts(
     flagged: count("needs_review = 1"),
     // The trip queue spans all history, so it ignores `range`.
     needsTrip: getNeedsTripCount(workspaceId),
+    // Rule end dates are about today, not the selected month, so `range` is ignored.
+    endingRules: getEndingRules(workspaceId, today),
   };
 }
 

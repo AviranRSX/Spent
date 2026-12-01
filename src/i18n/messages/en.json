@@ -40,6 +40,7 @@
     "transactions": "Transactions",
     "creditCard": "Credit card",
     "trips": "Trips",
+    "realEstate": "Real estate",
     "settings": "Settings",
     "starOnGitHub": "Star on GitHub",
     "brandTagline": "YOUR MONEY · OPEN SOURCE"
@@ -316,6 +317,144 @@
       "clear": "Back to monthly view"
     }
   },
+  "realEstate": {
+    "pageTitle": "Real estate",
+    "since": "Since {month}",
+    "monthsHeld": "{count, plural, one {# month} other {# months}}",
+    "editProperty": "Edit property",
+    "loadError": "Couldn't load the property.",
+    "errorToast": "Something went wrong. Try again.",
+    "soFar": "so far",
+    "tiles": {
+      "purchase": "Purchase costs",
+      "mortgage": "Mortgage paid",
+      "rent": "Net rent",
+      "expense": "Property expenses",
+      "balance": "Balance",
+      "purchaseCaption": "{count, plural, =0 {Nothing recorded} one {# item} other {# items}}",
+      "perMonthCaption": "About {amount} a month",
+      "noneCaption": "Nothing recorded",
+      "expenseCaption": "{count, plural, =0 {Nothing recorded} one {# payment} other {# payments}}",
+      "balanceCaption": "Everything in minus everything out"
+    },
+    "roles": {
+      "purchase": "Purchase",
+      "mortgage": "Mortgage",
+      "rent": "Rent",
+      "expense": "Expense"
+    },
+    "source": {
+      "bank": "Bank",
+      "manual": "Manual"
+    },
+    "chart": {
+      "title": "Month by month",
+      "rent": "Rent",
+      "mortgage": "Mortgage",
+      "cumulative": "Cumulative",
+      "label": "Rent and mortgage per month from {from} to {to}, with the cumulative balance",
+      "empty": "Nothing to chart yet.",
+      "lastMonths": "Last {count} months. A wider screen shows the whole history."
+    },
+    "table": {
+      "title": "Monthly ledger",
+      "month": "Month",
+      "mortgage": "Mortgage",
+      "rent": "Rent",
+      "expenses": "Expenses",
+      "balance": "Balance",
+      "cumulative": "Cumulative",
+      "showEntries": "Show the entries for {month}",
+      "noEntries": "No entries this month",
+      "noDescription": "No description",
+      "openTransaction": "Open in Transactions",
+      "missingRent": "No rent this month",
+      "showAll": "Show all {count} months",
+      "showRecent": "Show the last 12 months"
+    },
+    "purchase": {
+      "title": "Purchase costs",
+      "empty": "No purchase costs yet.",
+      "total": "Total"
+    },
+    "details": {
+      "title": "Property details",
+      "empty": "No details yet.",
+      "emptyHint": "Keep the address, size, lease dates or anything else worth having at hand.",
+      "edit": "Edit",
+      "dialogTitle": "Property details",
+      "dialogBody": "Each line has a label and a value. Lines without a label are dropped.",
+      "label": "Label",
+      "value": "Value",
+      "labelPlaceholder": "Address",
+      "valuePlaceholder": "Value",
+      "addLine": "Add a line",
+      "removeLine": "Remove line",
+      "savedToast": "Details saved"
+    },
+    "entries": {
+      "title": "Manual entries",
+      "hint": "History from before your bank imports, and anything the bank doesn't show.",
+      "add": "Add entry",
+      "empty": "No manual entries yet.",
+      "edit": "Edit entry",
+      "delete": "Delete entry",
+      "showAll": "Show all {count} entries",
+      "showRecent": "Show fewer",
+      "savedToast": "Entry saved",
+      "deletedToast": "Entry deleted",
+      "form": {
+        "titleNew": "New entry",
+        "titleEdit": "Edit entry",
+        "body": "Entries count on this page only. They don't change your transactions.",
+        "date": "Date",
+        "type": "Type",
+        "amount": "Amount",
+        "direction": "Direction",
+        "moneyOut": "Money out",
+        "moneyIn": "Money in",
+        "description": "Description",
+        "descriptionPlaceholder": "Optional",
+        "cancel": "Cancel",
+        "save": "Save",
+        "saving": "Saving…",
+        "errors": {
+          "invalid_date": "Pick a date.",
+          "invalid_amount": "Enter an amount other than zero."
+        }
+      },
+      "deleteDialog": {
+        "title": "Delete this entry?",
+        "body": "It's removed from the ledger. This can't be undone.",
+        "cancel": "Cancel",
+        "confirm": "Delete",
+        "deleting": "Deleting…"
+      }
+    },
+    "form": {
+      "titleEdit": "Edit property",
+      "name": "Name",
+      "namePlaceholder": "Our rental flat",
+      "purchaseDate": "Purchase date",
+      "purchaseDateHint": "The monthly ledger starts from this month.",
+      "cancel": "Cancel",
+      "save": "Save",
+      "saving": "Saving…",
+      "create": "Create property",
+      "creating": "Creating…",
+      "savedToast": "Property saved",
+      "errors": {
+        "invalid_name": "Give the property a name.",
+        "invalid_date": "Pick a valid date."
+      }
+    },
+    "empty": {
+      "title": "Track a property",
+      "body": "See what a rental property costs and earns: purchase costs, mortgage, rent and expenses, month by month.",
+      "categories": "Spent adds Mortgage, Property Expenses and Rent categories. File bank rows into them and they show up here.",
+      "mobile": "Add a property in Spent on your computer to see it here."
+    }
+  },
   "transactions": {
     "pageTitle": "Transactions",
     "filterAll": "All activity",
@@ -381,7 +520,12 @@
     "markAsTransfer": "Mark as transfer",
     "paginationRange": "{from} to {to} of {total}",
     "previous": "Previous",
-    "next": "Next"
+    "next": "Next",
+    "pickerCountsAsIncome": "Counts as income",
+    "pickerCountsAsSpending": "Counts as spending",
+    "pickerMoveBackToIncome": "Move back to income",
+    "pickerMoveBackToSpending": "Move back to spending",
+    "rowAlwaysCategorize": "Always categorize like this…"
   },
   "dashboard": {
     "syncing": "Syncing…",
@@ -609,6 +753,10 @@
       "tracking": "tracking",
       "noBudget": "no budget",
       "deleteTitle": "Delete category",
+      "signedLabel": "Counts both ways",
+      "signedHint": "Lets you file income or expense rows here, with refunds netting against it.",
+      "signedOffHoldsOtherKind": "This category still holds rows of the other kind. Move them to another category first.",
+      "signedSaveFailed": "Couldn't save this setting. Try again.",
       "deleteHint": "Permanently removes this category. All assigned transactions become uncategorized.",
       "deleteParentHint": "Delete each subcategory below before you can delete this group.",
       "deleteButton": "Delete category",
@@ -827,7 +975,11 @@
     "Flights": "Flights",
     "Hotels": "Hotels",
     "Activities": "Activities",
-    "Travel Insurance": "Travel Insurance"
+    "Travel Insurance": "Travel Insurance",
+    "Real Estate": "Real Estate",
+    "Mortgage": "Mortgage",
+    "Property Expenses": "Property Expenses",
+    "Rent": "Rent"
   },
   "banks": {
     "isracard": {
@@ -1116,5 +1268,41 @@
     "colAmount": "Amount",
     "colPurchases": "Purchases",
     "colShare": "Share"
+  },
+  "rules": {
+    "dialogTitle": "Always categorize like this",
+    "dialogDescription": "Every transaction with this description and exactly {amount} goes to the category you pick. Other amounts are left alone.",
+    "category": "Category",
+    "categoryPlaceholder": "Pick a category",
+    "validFrom": "Valid from",
+    "validFromHint": "Empty means no start date.",
+    "validUntil": "Valid until",
+    "validUntilHint": "For example, when the lease ends. Empty means no end.",
+    "invalidRange": "The end date must be on or after the start date.",
+    "applyToPast": "{count, plural, =0 {No other matching transactions yet} one {Also apply to # matching past transaction} other {Also apply to # matching past transactions}}",
+    "create": "Create rule",
+    "saving": "Saving…",
+    "save": "Save",
+    "cancel": "Cancel",
+    "createdToast": "{count, plural, =0 {Rule created} one {Rule created and applied to # more transaction} other {Rule created and applied to # more transactions}}",
+    "errorToast": "Couldn't save the rule",
+    "listTitle": "Categorization rules",
+    "listDescription": "A rule files one description at one exact amount under a category, for example a rent check. Create one from a transaction's actions menu. To change the amount, delete the rule and create a new one.",
+    "listEmpty": "No rules yet.",
+    "datesAny": "Any date",
+    "datesFrom": "From {from}",
+    "datesUntil": "Until {until}",
+    "datesBetween": "{from} to {until}",
+    "endingSoon": "Ending soon",
+    "extend": "Extend",
+    "newEndDate": "New end date",
+    "extendedToast": "Rule now ends on {date}",
+    "letItEnd": "Let it end",
+    "letEndToast": "The rule will end on its date",
+    "delete": "Delete rule",
+    "deleteTitle": "Delete this rule?",
+    "deleteDescription": "Transactions it already filed keep their category. New ones go through the usual categorization.",
+    "deletedToast": "Rule deleted",
+    "endingItem": "Rule ending: <description></description> at <amount></amount> as {category} ends on {date}"
   }
 }

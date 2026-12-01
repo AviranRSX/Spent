@@ -59,6 +59,8 @@ export interface TripMember {
   status: "completed" | "pending";
   /** Trips never include transfers, so the row picks from this kind's categories. */
   kind: "expense" | "income";
+  /** The kind import detection gives this row, so a flipped row can be moved back. */
+  naturalKind: "expense" | "income" | "transfer";
   categoryId: number | null;
   categoryName: string | null;
   categoryColor: string | null;

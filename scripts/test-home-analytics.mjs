@@ -796,13 +796,14 @@ test("needs attention counts low confidence on the 1-7 scale, skips approved row
 
   assert.deepEqual(
     getNeedsAttentionCounts(workspaceId, { from: "2026-09-01", to: "2026-09-30" }),
-    { uncategorized: 1, lowConfidence: 1, flagged: 2, needsTrip: 0 }
+    { uncategorized: 1, lowConfidence: 1, flagged: 2, needsTrip: 0, endingRules: [] }
   );
   assert.deepEqual(getNeedsAttentionCounts(workspaceId), {
     uncategorized: 2,
     lowConfidence: 1,
     flagged: 2,
     needsTrip: 0,
+    endingRules: [],
   });
 });
 

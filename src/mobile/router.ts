@@ -16,6 +16,7 @@ import {
   getTripMembershipsHandler,
   getTripsHandler,
 } from "@/server/api-handlers/trips";
+import { getRealEstateHandler } from "@/server/api-handlers/real-estate";
 import { listWorkspacesHandler } from "@/server/api-handlers/workspaces";
 import { listIntegrationsHandler } from "@/server/api-handlers/integrations";
 import { approveTransaction, putTransactionCategory } from "./local-writes";
@@ -57,6 +58,7 @@ const ROUTES: Route[] = [
   { pattern: /^\/api\/trips\/needs-trip$/, handler: getNeedsTripHandler },
   { pattern: /^\/api\/trips\/memberships$/, handler: getTripMembershipsHandler },
   { pattern: /^\/api\/trips\/([^/]+)$/, params: ["id"], handler: getTripDetailHandler },
+  { pattern: /^\/api\/real-estate$/, handler: getRealEstateHandler },
   { pattern: /^\/api\/workspaces$/, handler: listWorkspacesHandler, scoped: false },
   { pattern: /^\/api\/integrations$/, handler: listIntegrationsHandler },
   { pattern: /^\/api\/activity$/, handler: () => ({ status: 200, body: IDLE_ACTIVITY }), scoped: false },

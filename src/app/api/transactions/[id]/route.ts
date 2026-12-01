@@ -26,6 +26,15 @@ export async function PUT(
     if (result.reason === "not_found") {
       return NextResponse.json({ error: "not found" }, { status: 404 });
     }
+    if (result.reason === "cross_kind_not_signed") {
+      return NextResponse.json(
+        {
+          error:
+            "This category is for the other kind of transaction. Turn on Counts both ways for it first.",
+        },
+        { status: 400 }
+      );
+    }
     return NextResponse.json(
       { error: "categoryId is not a category in this workspace" },
       { status: 400 }

@@ -10,6 +10,7 @@ import {
   ArrowLeftRight,
   CreditCard,
   Plane,
+  House,
   Settings as SettingsIcon,
   Star,
 } from "lucide-react";
@@ -72,6 +73,12 @@ const NAV: NavDef[] = [
     labelKey: "trips",
     Icon: Plane,
     match: (p: string) => p.startsWith("/trips"),
+  },
+  {
+    href: "/real-estate",
+    labelKey: "realEstate",
+    Icon: House,
+    match: (p: string) => p.startsWith("/real-estate"),
   },
 ];
 

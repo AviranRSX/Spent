@@ -22,6 +22,8 @@ import {
   updateTransactionCategory,
 } from "@/lib/api";
 import { groupCategoryOptions } from "@/lib/category-options";
+import { pickerCategories } from "@/lib/category-kind";
+import { CrossKindMenuItems } from "@/components/transactions/cross-kind-menu-items";
 import { IS_MOBILE } from "@/lib/platform";
 import { translateCategoryName } from "@/lib/i18n-data";
 import type { TripMember } from "@/lib/trips/types";
@@ -45,7 +47,18 @@ export function TripMemberCategoryPicker({ tripId, member }: TripMemberCategoryP
     queryKey: ["categories", member.kind],
     queryFn: () => getCategories(member.kind),
   });
+  const otherKind = member.kind === "income" ? "expense" : "income";
+  const otherKindQuery = useQuery({
+    queryKey: ["categories", otherKind],
+    queryFn: () => getCategories(otherKind),
+  });
   const groups = groupCategoryOptions(categoriesQuery.data ?? []);
+  const crossKind = pickerCategories(
+    member.kind,
+    categoriesQuery.data ?? [],
+    otherKindQuery.data ?? [],
+    member.naturalKind
+  );
 
   const keepInTrip = useMutation({
     mutationFn: () => assignTransactionsToTrip([member.id], tripId),
@@ -70,6 +83,11 @@ export function TripMemberCategoryPicker({ tripId, member }: TripMemberCategoryP
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
       queryClient.invalidateQueries({ queryKey: ["summary"] });
       queryClient.invalidateQueries({ queryKey: ["transactions-summary"] });
+      if (category.kind !== member.kind) {
+        // A cross-kind move changes income and expense totals.
+        queryClient.invalidateQueries({ queryKey: ["home"] });
+        queryClient.invalidateQueries({ queryKey: ["real-estate"] });
+      }
       const name = translateCategoryName(category.name, tCat);
       if (left) {
         toast(t("detail.categoryChangedLeftToast", { category: name }), {
@@ -142,6 +160,13 @@ export function TripMemberCategoryPicker({ tripId, member }: TripMemberCategoryP
             </DropdownMenuGroup>
           </Fragment>
         ))}
+        <CrossKindMenuItems
+          rowKind={member.kind}
+          categories={crossKind.crossKind}
+          moveBack={crossKind.moveBack}
+          currentCategoryId={member.categoryId}
+          onPick={(cat) => change.mutate(cat)}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );

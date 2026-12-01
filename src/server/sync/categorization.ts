@@ -8,10 +8,13 @@ import { getAppSettings } from "@/server/db/queries/settings";
 import {
   batchSetNeedsReview,
   batchUpdateCategories,
+  batchUpdateCategoriesWithKind,
   getCategorizedDescriptionCounts,
   getTransactionsForCategorization,
   getUncategorizedIdsByKind,
+  setTransactionKind,
 } from "@/server/db/queries/transactions";
+import { listRules } from "@/server/db/queries/categorization-rules";
 import {
   incrementMerchantHits,
   lookupMerchantCategoriesBulk,
@@ -24,6 +27,8 @@ import {
 } from "@/server/sync/description-history";
 import type { CategoryMapping, MatchingDescriptionHistory } from "@/server/ai/types";
 import { LOW_CONFIDENCE_MAX } from "@/lib/transaction-review-filter";
+import { amountKey, ruleMatches, type CategorizationRule } from "@/lib/categorization-rules";
+import { kindForCategory } from "@/lib/category-kind";
 import type { AppSettings } from "@/lib/types";
 
 export type CategorizationEventSender = (
@@ -67,6 +72,7 @@ export function friendlyAIError(
 const NOOP_SEND: CategorizationEventSender = () => {};
 
 export type CategorizationDecisionReason =
+  | "rule-hit"
   | "memory-hit"
   | "majority-vote"
   | "below-threshold"
@@ -82,7 +88,7 @@ export type CategorizationDiagnosticEvent =
       kind: "expense" | "income";
       historicalMatchCount: number;
       history: Array<{ category: string; count: number }>;
-      route: "memory" | "database" | "ai";
+      route: "rule" | "memory" | "database" | "ai";
       reason: CategorizationDecisionReason;
       selectedCategory: string | null;
     }
@@ -196,6 +202,23 @@ export async function categorizeWorkspaceTransactions(
   const kinds: Array<"expense" | "income"> = ["expense", "income"];
   const batchSize = 50;
 
+  const categoriesById = new Map(
+    getAllCategories(workspaceId).map((category) => [category.id, category])
+  );
+  const rulesByKey = new Map<string, CategorizationRule[]>();
+  for (const rule of listRules(workspaceId)) {
+    const key = `${rule.merchantKey}\u0000${amountKey(rule.amount)}`;
+    const list = rulesByKey.get(key) ?? [];
+    list.push(rule);
+    rulesByKey.set(key, list);
+  }
+  // A category of the other kind is only usable when it is signed.
+  const usableFor = (kind: "expense" | "income", categoryId: number) => {
+    const category = categoriesById.get(categoryId);
+    if (!category) return null;
+    return category.kind === kind || category.signed ? category : null;
+  };
+
   for (const kind of kinds) {
     const uncategorizedIds = getUncategorizedIdsByKind(workspaceId, kind);
     if (uncategorizedIds.length === 0) continue;
@@ -208,10 +231,66 @@ export async function categorizeWorkspaceTransactions(
     }));
     const pastCorrections = getRecentCorrections(workspaceId, kind);
 
-    const allTxns = getTransactionsForCategorization(
+    const fetchedTxns = getTransactionsForCategorization(
       workspaceId,
       uncategorizedIds
     );
+
+    // Rules first: exact description and amount, chosen by the user. Hits
+    // skip memory, history and AI, and teach memory nothing.
+    const ruleUpdates: {
+      id: number;
+      categoryId: number;
+      kind: "expense" | "income" | "transfer";
+    }[] = [];
+    const ruleHits: Array<{
+      transaction: (typeof fetchedTxns)[number];
+      normalizedDescription: string;
+      categoryName: string;
+    }> = [];
+    const allTxns: typeof fetchedTxns = [];
+    for (const txn of fetchedTxns) {
+      const normalizedDescription = normalizeMerchant(txn.description);
+      const candidates = normalizedDescription
+        ? rulesByKey.get(
+            `${normalizedDescription}\u0000${amountKey(txn.chargedAmount)}`
+          )
+        : undefined;
+      const row = {
+        merchantKey: normalizedDescription,
+        chargedAmount: txn.chargedAmount,
+        date: txn.date,
+      };
+      const rule = candidates?.find(
+        (r) => ruleMatches(r, row) && usableFor(kind, r.categoryId)
+      );
+      const category = rule ? usableFor(kind, rule.categoryId) : null;
+      if (rule && category) {
+        ruleUpdates.push({
+          id: txn.id,
+          categoryId: category.id,
+          kind: kindForCategory(kind, category.kind),
+        });
+        ruleHits.push({
+          transaction: txn,
+          normalizedDescription,
+          categoryName: category.name,
+        });
+      } else {
+        allTxns.push(txn);
+      }
+    }
+    if (ruleUpdates.length > 0) {
+      batchUpdateCategoriesWithKind(workspaceId, ruleUpdates);
+      categorized += ruleUpdates.length;
+      send("stage", {
+        workspaceId,
+        workspaceName,
+        stage: "rule-hit",
+        count: ruleUpdates.length,
+        kind,
+      });
+    }
 
     const historyByDescription = buildDescriptionHistory(
       getCategorizedDescriptionCounts(workspaceId, kind)
@@ -222,20 +301,16 @@ export async function categorizeWorkspaceTransactions(
       allTxns.map((t) => t.description)
     );
 
-    const categoryNamesById = new Map(
-      categories.map((category) => [category.id, category.name])
-    );
     const memoryUpdates: { id: number; categoryId: number }[] = [];
+    const memoryKindFlips: number[] = [];
     const memoryKeysHit: string[] = [];
     const memoryTransactionIds = new Set<number>();
     for (const txn of allTxns) {
       const memory = memoryMap.get(txn.description);
-      if (
-        memory &&
-        memory.kind === kind &&
-        categoryNamesById.has(memory.categoryId)
-      ) {
+      const category = memory ? usableFor(kind, memory.categoryId) : null;
+      if (memory && category && category.kind === memory.kind) {
         memoryUpdates.push({ id: txn.id, categoryId: memory.categoryId });
+        if (category.kind !== kind) memoryKindFlips.push(txn.id);
         memoryKeysHit.push(normalizeMerchant(txn.description));
         memoryTransactionIds.add(txn.id);
       }
@@ -249,6 +324,11 @@ export async function categorizeWorkspaceTransactions(
 
     if (memoryUpdates.length > 0) {
       batchUpdateCategories(workspaceId, memoryUpdates);
+      // A signed category of the other kind takes the row with it.
+      const otherKind = kind === "expense" ? "income" : "expense";
+      for (const id of memoryKindFlips) {
+        setTransactionKind(workspaceId, id, otherKind);
+      }
       incrementMerchantHits(workspaceId, memoryKeysHit);
       categorized += memoryUpdates.length;
       send("stage", {
@@ -277,6 +357,22 @@ export async function categorizeWorkspaceTransactions(
     }
 
     if (diagnosticSink) {
+      for (const hit of ruleHits) {
+        const history =
+          historyByDescription.get(hit.normalizedDescription) ?? null;
+        diagnosticSink({
+          type: "decision",
+          transactionId: hit.transaction.id,
+          description: hit.transaction.description,
+          normalizedDescription: hit.normalizedDescription,
+          kind,
+          historicalMatchCount: history?.total ?? 0,
+          history: toDiagnosticHistory(history),
+          route: "rule",
+          reason: "rule-hit",
+          selectedCategory: hit.categoryName,
+        });
+      }
       for (const transaction of routePlan.memoryTransactions) {
         const normalizedDescription = normalizeMerchant(transaction.description);
         const history = historyByDescription.get(normalizedDescription) ?? null;
@@ -292,7 +388,7 @@ export async function categorizeWorkspaceTransactions(
           route: "memory",
           reason: "memory-hit",
           selectedCategory: memory
-            ? (categoryNamesById.get(memory.categoryId) ?? null)
+            ? (categoriesById.get(memory.categoryId)?.name ?? null)
             : null,
         });
       }

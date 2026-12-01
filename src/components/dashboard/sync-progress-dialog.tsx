@@ -54,6 +54,7 @@ interface SyncProgressDialogProps {
 const STAGE_LABELS: Record<string, string> = {
   "ollama-start": "Starting Ollama…",
   categorizing: "Categorizing with AI…",
+  "rule-hit": "Filed by your rules",
   "memory-hit": "Recognized from memory",
 };
 

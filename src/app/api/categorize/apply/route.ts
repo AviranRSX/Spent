@@ -11,6 +11,7 @@ import {
 import type { CategoryKind } from "@/lib/types";
 import { getWorkspaceIdFromRequest } from "@/server/lib/workspace-context";
 import { LOW_CONFIDENCE_MAX } from "@/lib/transaction-review-filter";
+import { applyCategoryDecision } from "@/server/lib/category-decisions";
 
 interface ApplyBody {
   /**
@@ -63,6 +64,7 @@ export async function POST(request: Request) {
   const reviewFlags: { id: number; needsReview: boolean }[] = [];
   let createdCount = 0;
   let skippedCount = 0;
+  let crossKindApplied = 0;
 
   function pushUpdate(
     transactionId: number,
@@ -115,8 +117,25 @@ export async function POST(request: Request) {
             fallbackName,
             assignmentKind
           );
+          const crossKindCat =
+            fallbackCat && !parentIds.has(fallbackCat.id)
+              ? null
+              : getCategoryByName(
+                  workspaceId,
+                  fallbackName,
+                  assignmentKind === "income" ? "expense" : "income"
+                );
           if (fallbackCat && !parentIds.has(fallbackCat.id)) {
             pushUpdate(a.transactionId, fallbackCat.id, a.aiConfidence);
+          } else if (crossKindCat && !parentIds.has(crossKindCat.id)) {
+            // A signed category of the other kind (the picker offers no
+            // others). It flips the row's kind, so it goes through the same
+            // decision path as a manual recategorize, without teaching memory.
+            const result = applyCategoryDecision(workspaceId, a.transactionId, crossKindCat.id, {
+              learn: false,
+            });
+            if (result.ok) crossKindApplied++;
+            else skippedCount++;
           } else {
             skippedCount++;
           }
@@ -143,7 +162,7 @@ export async function POST(request: Request) {
   batchSetNeedsReview(workspaceId, reviewFlags);
 
   return NextResponse.json({
-    appliedCount: updates.length,
+    appliedCount: updates.length + crossKindApplied,
     createdCategoriesCount: createdCount,
     skippedCount,
   });

@@ -14,6 +14,11 @@ const dataDir = createTempDataDir("spent-phone-router-");
 const { getDb } = await import("../src/server/db/index.ts");
 const native = getDb();
 const { workspaceId } = await seedSyntheticWorkspace(native);
+const { createProperty, addPropertyEntry } = await import("../src/server/db/queries/properties.ts");
+const property = createProperty(workspaceId, { name: "Synthetic flat", purchaseDate: "2026-01-10" });
+addPropertyEntry(workspaceId, property.id, {
+  date: "2026-01-10", type: "purchase", amount: -500000, description: null,
+});
 const file = path.join(dataDir, "snapshot.db");
 native.exec(`VACUUM INTO '${file.replaceAll("'", "''")}'`);
 const lowestId = native.prepare("SELECT MIN(id) AS id FROM workspaces").get().id;
@@ -127,6 +132,8 @@ test("every GET used by phone screens is routed", async () => {
     // Trips.
     `/api/trips/${tripId}`,
     "/api/trips/needs-trip",
+    // Real estate.
+    "/api/real-estate",
   ];
   const failures = [];
   for (const p of paths) {
@@ -134,6 +141,21 @@ test("every GET used by phone screens is routed", async () => {
     if (res.status !== 200) failures.push(`${p} -> ${res.status}`);
   }
   assert.deepEqual(failures, []);
+});
+
+test("real estate GET is answered on the phone; writes are not", async () => {
+  const headers = { "x-workspace-id": String(workspaceId) };
+  const res = await handleMobileRequest("/api/real-estate", { headers });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.property.name, "Synthetic flat");
+  assert.equal(body.ledger.totals.purchase, -500000);
+  const post = await handleMobileRequest("/api/real-estate/entries", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ date: "2026-02-01", type: "rent", amount: 6000 }),
+  });
+  assert.equal(post.status, 404);
 });
 
 test("exportDatabase returns sqlite bytes", () => {

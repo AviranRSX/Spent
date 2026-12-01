@@ -75,6 +75,16 @@ Spent does not track investments themselves (balances, returns, portfolios).
 
 **Known issue:** the suggested monthly target in budget suggestions (`getMonthlyBankSpend` in `src/server/db/queries/transactions.ts`) still averages bank expenses only, so it omits card spending and suggests a target that is too low.
 
+### Signed categories and real estate
+
+- A category can be `signed` (counts both ways). For `expense` and `income` rows, `kind` follows the category's kind (`kindForCategory` in `src/lib/category-kind.ts`); `transfer` rows never flip.
+- A move into a category of the other kind is refused (`cross_kind_not_signed`) unless the category is signed, or it only restores the row's natural kind (`detectKind`). The check lives in `src/server/lib/category-decisions.ts` and is shared by desktop, phone and the PC change applier.
+- Merchant memory hits cross kinds only into signed categories.
+- Transactions and trip members carry `naturalKind` (`detectKind`, computed on read). When it differs from `kind`, pickers (`pickerCategories` in `src/lib/category-kind.ts`) list every leaf of the natural kind under "Move back to spending" / "Move back to income"; otherwise the cross-kind section lists only signed leaves. Parent categories never appear there.
+- Deleting a signed category resets the rows it flipped to their natural kind. Turning "counts both ways" off is refused (400 `holds-other-kind`) while the category still holds flipped rows.
+- The `categorize/apply` cross-kind fallback (a signed category of the other kind) goes through `applyCategoryDecision` with `learn: false`, so it is stored as a user decision and sets `category_decided_at`.
+- Real estate: a property has manual entries (`property_entries`) that never reach household income, expenses or savings. `/real-estate` merges them with completed bank rows in the property's linked categories into a monthly ledger (`src/lib/real-estate/ledger.ts`).
+
 ### Trips
 
 - A trip is a label on top of a transaction's category, never a category. A restaurant abroad stays `Restaurants` and also belongs to its trip.
@@ -155,9 +165,12 @@ Upload limits: 20 files, 15 MB per file, 50 MB total (`src/server/imports/import
 
 `categorizeWorkspaceTransactions` in `src/server/sync/categorization.ts`, run separately for `expense` and `income`:
 
-1. **Merchant memory** (`src/server/lib/merchant-memory.ts`): exact normalized-merchant matches from user corrections and approved AI results.
+0. **Rules** (`src/lib/categorization-rules.ts`, `src/server/db/queries/categorization-rules.ts`): a rule matches the exact normalized description plus the amount rounded to 2 decimals (`amountKey`), within an optional `valid_from` / `valid_until` (inclusive). A hit is filed with `category_source = 'user'` and no `needs_review`, flips `kind` into a signed category of the other kind, and writes no merchant memory. Hits at import leave `category_decided_at` unset; creating a rule with apply-to-past files the source row and past matches through `applyCategoryDecision`, which sets it. Rule-covered rows are excluded from the history vote.
+1. **Merchant memory** (`src/server/lib/merchant-memory.ts`): exact normalized-merchant matches from user corrections and approved AI results. A cross-kind hit is allowed only into a signed category.
 2. **History majority vote** (`src/server/sync/description-history.ts`): if the normalized description has at least `HISTORY_DATABASE_THRESHOLD` (5) categorized past transactions and a clear winner, use it. Ties or thin history go to AI.
 3. **AI** (`src/server/ai/`): remaining rows in batches of 50. The prompt includes category descriptions, recent user corrections, and matching history. Results carry `ai_confidence`; low confidence sets `needs_review`.
+
+Rules are created from a transaction (create-rule dialog) and listed in `/settings/categories`. Home's Needs attention card reminds `RULE_ENDING_LEAD_DAYS` (30) before a rule's `valid_until`, with extend or dismiss.
 
 `npm run debug:import-classification` prints the routing decision per transaction.
 
@@ -182,9 +195,10 @@ A workspace is a data scope, not an account. One local user can keep separate wo
 - `/transactions`: full table with filters, sorting, KPIs, and inline recategorization.
 - `/credit-card`: card-only spending view.
 - `/trips`: one tab per confirmed trip (totals, category breakdown, daily spend, members), suggested trips, and a Needs a trip queue.
-- `/settings/*`: general, data (import), bank, AI, categories (plus statistics review), appearance, phone sync.
+- `/real-estate`: one property (details, monthly ledger table, chart, tiles, manual entries). Read-only on the phone.
+- `/settings/*`: general, data (import), bank, AI, categories (plus rules list and statistics review), appearance, phone sync.
 - `/settings/phone-sync` (PC only): enable switch, Drive folder path and Check folder, passphrase, status, and the Phones table with per-device counts and errors.
-- Phone app (`*.mobile.tsx`): `/`, `/budget`, `/transactions`, `/credit-card` and `/trips` reuse the PC components. Write controls other than recategorize and approve are hidden, and there is no Settings. `/onboarding` is phone only (sign in, folder, passphrase, name).
+- Phone app (`*.mobile.tsx`): `/`, `/budget`, `/transactions`, `/credit-card`, `/trips` and `/real-estate` reuse the PC components. Write controls other than recategorize and approve are hidden, and there is no Settings. `/onboarding` is phone only (sign in, folder, passphrase, name).
 
 ### Key files
 
@@ -207,7 +221,10 @@ A workspace is a data scope, not an account. One local user can keep separate wo
 - `src/server/ai/prompts.ts`: categorization prompt shared by every provider.
 - `src/lib/ai-models.ts`: Claude and OpenAI model lists and defaults. `src/lib/ollama-model-options.ts`: recommended Ollama models and `DEFAULT_OLLAMA_MODEL`.
 - `src/server/api-handlers/`: GET handlers shared by the desktop API routes and the phone router (`src/mobile/router.ts`).
-- `src/server/lib/category-decisions.ts`: recategorize and approve writes, shared by the desktop routes, the phone, and the PC change applier. Sets `category_decided_at`.
+- `src/server/lib/category-decisions.ts`: recategorize and approve writes, shared by the desktop routes, the phone, and the PC change applier. Sets `category_decided_at`. Enforces the signed-category kind rule.
+- `src/lib/category-kind.ts`: `kindForCategory`, `pickerCategories`.
+- `src/lib/categorization-rules.ts`, `src/server/db/queries/categorization-rules.ts`: rule matching, ending-soon logic, rule queries. API under `src/app/api/rules/`.
+- `src/lib/real-estate/`: ledger math, types, validation (pure). `src/server/db/queries/properties.ts`: property, entries, ledger rows. `src/server/api-handlers/real-estate.ts`: shared GET handler. UI in `src/components/real-estate/`, API under `src/app/api/real-estate/`.
 - `src/lib/phone-sync/`: shared formats: `crypto.ts` (envelope), `format.ts` (constants and file names), `changes.ts` (change file), `outbox.ts`, `scheduler.ts` (debounce), `schema-version.ts`.
 - `src/server/phone-sync/`: PC side: `engine.ts`, `snapshot.ts`, `apply-changes.ts`, `devices.ts`, `folder.ts`, `settings.ts`. Routes under `src/app/api/phone-sync/`.
 - `src/mobile/`: phone only: `router.ts`, `local-writes.ts`, `db/` (sql.js), `drive/` (Drive REST client, Google sign-in), `storage/` (secure store, local files, encrypted outbox), `sync/` (sync engine, sidebar block), `boot/`, `onboarding/`.
@@ -226,7 +243,7 @@ An Android companion (Capacitor) shows the same pages on a phone from an encrypt
 - **Conflict rule.** An entry is skipped only when the PC row's `category_decided_at` is later than the entry's `at` (ISO 8601 UTC strings compared as strings), or when the row's dedup hash no longer matches. Import and AI never set `category_decided_at`. Skips are acked and counted per device.
 - **Envelope.** `SPNT` magic, format version byte, 16-byte salt and 12-byte IV (the header is authenticated as AAD), then gzip and AES-256-GCM with a PBKDF2-HMAC-SHA256 key at 600,000 iterations. Format versions: the envelope (`FORMAT_VERSION` in `format.ts`), the change file (`formatVersion` in `changes.ts`), and the snapshot (`SNAPSHOT_FORMAT_VERSION` in `snapshot.ts`).
 - **Sync timing.** `DEBOUNCE_MS = 30_000` and `MAX_WAIT_MS = 120_000` (`src/lib/phone-sync/scheduler.ts`) on both sides. The PC also checks for local writes every `LOCAL_CHANGE_CHECK_MS = 5_000` and polls change files every `CHANGE_POLL_MS = 120_000` (`engine.ts`). The phone syncs on open, on foreground, on the Sync button, and after the debounce. There is no background sync and no polling on the phone.
-- **Schema check.** `APP_SCHEMA_VERSION` (the newest migration file name) and `MIN_SNAPSHOT_SCHEMA_VERSION` live in `src/lib/phone-sync/schema-version.ts`. The phone refuses a snapshot from a newer schema (`update_phone_app`) or one older than its minimum (`update_pc`), and keeps its current copy.
+- **Schema check.** `APP_SCHEMA_VERSION` (the newest migration file name) and `MIN_SNAPSHOT_SCHEMA_VERSION` live in `src/lib/phone-sync/schema-version.ts`. The phone refuses a snapshot from a newer schema (`update_phone_app`) or one older than its minimum (`update_pc`), and keeps its current copy. `MIN_SNAPSHOT_SCHEMA_VERSION` is `029_real_estate.sql`, so the PC and the phone app must be updated together.
 - **Capacitor.** `capacitor.config.ts` (`appId: "dev.spent.app"`, `webDir: "out-mobile"`) and the committed `android/` project. Plugins: `@capacitor/filesystem`, `@capacitor/app`, `@capgo/capacitor-social-login` (Google sign-in with the full Drive scope; `MainActivity` implements `ModifiedMainActivityForSocialLoginPlugin`), and `capacitor-secure-storage-plugin` (Android Keystore). The manifest sets `allowBackup="false"`. `npm run mobile:sync` runs the build plus `cap sync android`. `npm run mobile:apk` then runs `scripts/mobile/assemble-release.mjs`, which reads `SPENT_KEYSTORE_PATH`, `SPENT_KEYSTORE_PASSWORD`, `SPENT_KEY_ALIAS` and `SPENT_KEY_PASSWORD`. Never commit a keystore, `.env.mobile`, or `android/local.properties`.
 
 ### Adding a new import template

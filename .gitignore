@@ -61,6 +61,8 @@ scripts/test-*
 !scripts/test-import-refund-repair.mjs
 !scripts/test-trips.mjs
 !scripts/test-trips-db.mjs
+!scripts/test-real-estate.mjs
+!scripts/test-real-estate-db.mjs
 !scripts/test-service-windows.mjs
 !scripts/test-reports.mjs
 !scripts/test-phone-sync-*.mjs

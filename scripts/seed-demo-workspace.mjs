@@ -1,7 +1,7 @@
 // Creates (or recreates) a "Demo" workspace filled with an invented
 // household: one bank account, three credit cards, about 14 months of
-// history, budgets and trips. Every row is synthetic. Use it to show Spent
-// to other people without opening a real workspace.
+// history, budgets, trips and a rental flat. Every row is synthetic. Use it
+// to show Spent to other people without opening a real workspace.
 //
 //   npm run seed:demo                               # adds Demo to data/spent.db
 //   SPENT_DATA_DIR=.demo-data npm run seed:demo     # a separate demo-only database
@@ -60,6 +60,7 @@ const { createSyncRun, completeSyncRun } = await import(
 );
 const { createImportSource } = await import("../src/server/db/queries/import-sources.ts");
 const { createTrip } = await import("../src/server/db/queries/trips.ts");
+const { createProperty, addPropertyEntry } = await import("../src/server/db/queries/properties.ts");
 const { detectTripSuggestions } = await import("../src/server/trips/detection.ts");
 
 const db = getDb();
@@ -289,6 +290,24 @@ add("max", lDay(5), "HAMLEYS", -42, "Kids & Childcare", { currency: "£" });
 add("max", lDay(5), "PRET A MANGER", -11.4, "Coffee & Cafes", { currency: "£" });
 add("max", lDay(6), "TFL TRAVEL CH", -12.6, "Transport", { currency: "£" });
 
+// A rental flat bought before the history starts. Its bank rows go into the
+// property's categories after createProperty creates them; the months
+// before the bank history become manual entries.
+const propertyCategoryOf = new Map([
+  ["משכנתא בנק דמו", { name: "Mortgage", kind: "expense" }],
+  ["הפקדת שיק שוכר דמו", { name: "Rent", kind: "income" }],
+  ["הוראת קבע החזר שוכר דמו", { name: "Rent", kind: "income" }],
+  ["אינסטלטור דמו", { name: "Property Expenses", kind: "expense" }],
+]);
+months.forEach(({ y, m }, i) => {
+  add("bank", iso(y, m, 1), "משכנתא בנק דמו", -7000);
+  add("bank", iso(y, m, 4), "הפקדת שיק שוכר דמו", 6000);
+  add("bank", iso(y, m, 6), "הוראת קבע החזר שוכר דמו", -500);
+  if (i === 4) add("bank", iso(y, m, 19), "אינסטלטור דמו", -850);
+});
+const propertyBought = new Date(months[0].y - 2, months[0].m - 3, 15);
+const propertyPurchaseDate = iso(propertyBought.getFullYear(), propertyBought.getMonth(), 15);
+
 // Card bills in the bank: last month's completed card spend, paid next month.
 for (const card of ["isracard", "cal", "max"]) {
   for (const { y, m } of months) {
@@ -460,6 +479,33 @@ const writeDemo = db.transaction(() => {
     startDate: gDay(14),
     endDate: gDay(20),
   });
+
+  const property = createProperty(workspaceId, { name: "Demo rental flat", purchaseDate: propertyPurchaseDate });
+  const fileProperty = db.prepare(
+    `UPDATE transactions SET category_id = ?, kind = ?, category_source = 'user', needs_review = 0
+     WHERE workspace_id = ? AND description = ? AND kind IN ('expense', 'income')`
+  );
+  for (const [description, { name, kind }] of propertyCategoryOf) {
+    const category = getCategoryByName(workspaceId, name, kind);
+    if (!category) throw new Error(`Missing category ${name} (${kind})`);
+    fileProperty.run(category.id, kind, workspaceId, description);
+  }
+  addPropertyEntry(workspaceId, property.id, {
+    date: propertyPurchaseDate, type: "purchase", amount: -500000, description: "Down payment",
+  });
+  addPropertyEntry(workspaceId, property.id, {
+    date: propertyPurchaseDate, type: "purchase", amount: -24000, description: "Lawyer and purchase tax",
+  });
+  const historyStart = iso(months[0].y, months[0].m, 1);
+  for (let k = 1; ; k++) {
+    const at = new Date(propertyBought.getFullYear(), propertyBought.getMonth() + k, 1);
+    const first = iso(at.getFullYear(), at.getMonth(), 1);
+    if (first >= historyStart) break;
+    addPropertyEntry(workspaceId, property.id, { date: first, type: "mortgage", amount: -7000, description: null });
+    addPropertyEntry(workspaceId, property.id, {
+      date: iso(at.getFullYear(), at.getMonth(), 4), type: "rent", amount: 5500, description: null,
+    });
+  }
   return workspaceId;
 });
 const workspaceId = writeDemo();

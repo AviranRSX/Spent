@@ -26,7 +26,19 @@ import type {
   TripPatch,
   TripsOverview,
 } from "./trips/types";
+import type {
+  Property,
+  PropertyEntry,
+  PropertyEntryInput,
+  PropertyInput,
+  PropertyPatch,
+  RealEstateResponse,
+} from "./real-estate/types";
 import type { TransactionSourceType } from "./transaction-source-types";
+import type {
+  CategorizationRule,
+  CategorizationRuleView,
+} from "./categorization-rules";
 import { buildImportCommitFiles } from "./imports/batch-staging";
 import type { ImportPreviewFile } from "./imports/import-types";
 export type {
@@ -430,6 +442,14 @@ export function updateCategoryBudgetMode(
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ budgetMode: mode }),
+  });
+}
+
+export function updateCategorySigned(categoryId: number, signed: boolean) {
+  return fetchJSON<{ success: boolean }>(`/api/categories/${categoryId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ signed }),
   });
 }
 
@@ -949,6 +969,48 @@ export function previewTripTravelRecategorize(tripId: number) {
   });
 }
 
+export function getRealEstate() {
+  return fetchJSON<RealEstateResponse>("/api/real-estate");
+}
+
+export function createProperty(input: PropertyInput) {
+  return fetchJSON<Property>("/api/real-estate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateProperty(patch: PropertyPatch) {
+  return fetchJSON<Property>("/api/real-estate", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export function addPropertyEntry(input: PropertyEntryInput) {
+  return fetchJSON<PropertyEntry>("/api/real-estate/entries", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function updatePropertyEntry(id: number, input: PropertyEntryInput) {
+  return fetchJSON<PropertyEntry>(`/api/real-estate/entries/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function deletePropertyEntry(id: number) {
+  return fetchJSON<{ success: boolean }>(`/api/real-estate/entries/${id}`, {
+    method: "DELETE",
+  });
+}
+
 export function getPhoneSyncStatus() {
   return fetchJSON<PhoneSyncStatus>("/api/phone-sync");
 }
@@ -976,5 +1038,56 @@ export function checkPhoneSyncFolder(folder: string) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ folder }),
+  });
+}
+
+export function getRules() {
+  return fetchJSON<CategorizationRuleView[]>("/api/rules");
+}
+
+export function createRule(input: {
+  transactionId: number;
+  categoryId: number;
+  validFrom: string | null;
+  validUntil: string | null;
+  applyToPast: boolean;
+}) {
+  return fetchJSON<{ rule: CategorizationRule; applied: number }>("/api/rules", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}
+
+export function previewRule(params: {
+  transactionId: number;
+  validFrom: string | null;
+  validUntil: string | null;
+}) {
+  const sp = new URLSearchParams({ transactionId: String(params.transactionId) });
+  if (params.validFrom) sp.set("validFrom", params.validFrom);
+  if (params.validUntil) sp.set("validUntil", params.validUntil);
+  return fetchJSON<{ matchCount: number }>(`/api/rules/preview?${sp}`);
+}
+
+export function extendRule(id: number, validUntil: string) {
+  return fetchJSON<{ success: boolean }>(`/api/rules/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ validUntil }),
+  });
+}
+
+export function dismissRuleEnd(id: number) {
+  return fetchJSON<{ success: boolean }>(`/api/rules/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ endDismissed: true }),
+  });
+}
+
+export function deleteRule(id: number) {
+  return fetchJSON<{ success: boolean }>(`/api/rules/${id}`, {
+    method: "DELETE",
   });
 }

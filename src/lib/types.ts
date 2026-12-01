@@ -38,6 +38,8 @@ export interface Transaction {
 export interface TransactionWithCategory extends Transaction {
   categoryName: string | null;
   categoryColor: string | null;
+  /** The kind import detection gives this row; differs from `kind` once moved into a signed category of the other kind. */
+  naturalKind: "expense" | "income" | "transfer";
   isExcluded: boolean;
 }
 
@@ -54,6 +56,8 @@ export interface Category {
   kind: CategoryKind;
   budgetMode: BudgetMode;
   description: string | null;
+  /** Counts both ways: rows of the other kind may be filed here (e.g. rent as expense or income). */
+  signed: boolean;
 }
 
 export type CategoryViewMode = "collapsed" | "expanded";
@@ -283,11 +287,24 @@ export interface HomeRecentTransaction {
   categoryColor: string | null;
 }
 
+/** A categorization rule whose end date is near or past and still needs a decision. */
+export interface EndingRule {
+  id: number;
+  /** The newest matching transaction's description, or the rule's key. */
+  description: string;
+  amount: number;
+  categoryId: number;
+  categoryName: string;
+  validUntil: string;
+}
+
 export interface HomeNeedsAttention {
   uncategorized: number;
   lowConfidence: number;
   flagged: number;
   needsTrip: number;
+  /** Categorization rules within 30 days of their end, not yet extended or dismissed. */
+  endingRules: EndingRule[];
 }
 
 export interface HomeBankHealthItem {

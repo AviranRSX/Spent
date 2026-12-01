@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/select";
 import { SectionShell } from "@/components/settings/section-shell";
 import { CategoryDetailSheet } from "@/components/settings/category-detail-sheet";
+import { RulesList } from "@/components/settings/rules-list";
 import { getMonthRange } from "@/lib/formatters";
 import {
   createCategory,
@@ -179,6 +180,8 @@ export default function CategoriesSettingsPage() {
         )}
 
         {activeKind === "expense" ? <BudgetSuggestionCard /> : null}
+
+        <RulesList />
       </SectionShell>
 
       <CategoryDetailSheet

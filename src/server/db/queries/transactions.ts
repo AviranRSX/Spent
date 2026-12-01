@@ -9,6 +9,8 @@ import {
 } from "../../lib/legacy-card-refunds";
 import { combineTransactionPageSummaryTotals } from "../../lib/transaction-summary";
 import { detectKind } from "../../lib/transfers";
+import { normalizeMerchant } from "../../lib/merchant-normalization";
+import { amountKey } from "@/lib/categorization-rules";
 import {
   queryCategorizedDescriptionCounts,
   type CategorizedDescriptionCountRow,
@@ -426,26 +428,82 @@ export function getUncategorizedIdsByKind(
   return rows.map((r) => r.id);
 }
 
+export interface CategorizationTransaction {
+  id: number;
+  description: string;
+  chargedAmount: number;
+  originalCurrency: string;
+  memo: string | null;
+  date: string;
+}
+
 export function getTransactionsForCategorization(
   workspaceId: number,
   ids: number[]
-): { id: number; description: string; chargedAmount: number; originalCurrency: string; memo: string | null }[] {
+): CategorizationTransaction[] {
   if (ids.length === 0) return [];
   const placeholders = ids.map(() => "?").join(",");
   return getDb()
     .prepare(
       `SELECT id, description, charged_amount as chargedAmount,
-              original_currency as originalCurrency, memo
+              original_currency as originalCurrency, memo, date
        FROM transactions WHERE workspace_id = ? AND id IN (${placeholders})`
     )
-    .all(workspaceId, ...ids) as { id: number; description: string; chargedAmount: number; originalCurrency: string; memo: string | null }[];
+    .all(workspaceId, ...ids) as CategorizationTransaction[];
 }
 
 export function getCategorizedDescriptionCounts(
   workspaceId: number,
   kind: "expense" | "income"
 ): CategorizedDescriptionCountRow[] {
-  return queryCategorizedDescriptionCounts(getDb(), workspaceId, kind);
+  const db = getDb();
+  const counts = queryCategorizedDescriptionCounts(db, workspaceId, kind);
+  const ruleKeys = new Set(
+    (
+      db
+        .prepare(
+          "SELECT merchant_key AS merchantKey, amount FROM categorization_rules WHERE workspace_id = ?"
+        )
+        .all(workspaceId) as { merchantKey: string; amount: number }[]
+    ).map((rule) => `${rule.merchantKey}\u0000${amountKey(rule.amount)}`)
+  );
+  if (ruleKeys.size === 0) return counts;
+
+  // Rows a rule covers (any rule, whatever its dates) must not teach the
+  // generic description a category through the history vote.
+  const covered = db
+    .prepare(
+      `SELECT t.description, c.id AS categoryId, t.charged_amount AS amount
+       FROM transactions t
+       JOIN categories c
+         ON c.id = t.category_id
+        AND c.workspace_id = t.workspace_id
+        AND c.kind = t.kind
+       WHERE t.workspace_id = ?
+         AND t.kind = ?
+         AND t.category_id IS NOT NULL
+         AND EXISTS (
+           SELECT 1 FROM categorization_rules r
+           WHERE r.workspace_id = t.workspace_id
+             AND ABS(r.amount - t.charged_amount) < 0.006
+         )`
+    )
+    .all(workspaceId, kind) as { description: string; categoryId: number; amount: number }[];
+  const subtract = new Map<string, number>();
+  for (const row of covered) {
+    if (!ruleKeys.has(`${normalizeMerchant(row.description)}\u0000${amountKey(row.amount)}`)) {
+      continue;
+    }
+    const key = `${row.description}\u0000${row.categoryId}`;
+    subtract.set(key, (subtract.get(key) ?? 0) + 1);
+  }
+  if (subtract.size === 0) return counts;
+  return counts
+    .map((row) => ({
+      ...row,
+      count: row.count - (subtract.get(`${row.description}\u0000${row.categoryId}`) ?? 0),
+    }))
+    .filter((row) => row.count > 0);
 }
 
 export function updateTransactionCategory(
@@ -477,6 +535,30 @@ export function batchUpdateCategories(
   db.transaction(() => {
     for (const { id, categoryId, aiConfidence } of updates) {
       stmt.run(categoryId, aiConfidence ?? null, workspaceId, id);
+    }
+  })();
+}
+
+/**
+ * Rule hits: the user decided this category ahead of time, so the row is
+ * filed as a user decision with no review flag, and its kind follows the
+ * category (a signed category of the other kind flips it).
+ */
+export function batchUpdateCategoriesWithKind(
+  workspaceId: number,
+  updates: { id: number; categoryId: number; kind: "expense" | "income" | "transfer" }[]
+): void {
+  if (updates.length === 0) return;
+  const db = getDb();
+  const stmt = db.prepare(
+    `UPDATE transactions
+     SET category_id = ?, kind = ?, category_source = 'user', ai_confidence = NULL,
+         needs_review = 0, updated_at = datetime('now')
+     WHERE workspace_id = ? AND id = ? AND category_source IS NOT 'user'`
+  );
+  db.transaction(() => {
+    for (const { id, categoryId, kind } of updates) {
+      stmt.run(categoryId, kind, workspaceId, id);
     }
   })();
 }
@@ -1082,6 +1164,7 @@ function mapTransactionRow(row: unknown): TransactionWithCategory {
     accountLabel: r.account_label ?? null,
     syncRunId: r.sync_run_id,
     kind: r.kind as "expense" | "income" | "transfer",
+    naturalKind: detectKind(r.description, r.provider, r.charged_amount),
     needsReview: r.needs_review === 1,
     isExcluded: r.is_excluded === 1,
     createdAt: r.created_at,

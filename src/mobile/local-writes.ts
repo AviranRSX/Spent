@@ -54,12 +54,18 @@ export async function getPendingCount(): Promise<number> {
 
 type Decision =
   | { ok: true }
-  | { ok: false; reason: "not_found" | "category_not_found" };
+  | {
+      ok: false;
+      reason: "not_found" | "category_not_found" | "cross_kind_not_signed";
+    };
 
 type Entry = { action: "setCategory"; categoryId: number } | { action: "approve" };
 
 function failure(decision: Extract<Decision, { ok: false }>): Response {
   if (decision.reason === "not_found") return json({ error: "not found" }, 404);
+  if (decision.reason === "cross_kind_not_signed") {
+    return json({ error: "This category is for the other kind of transaction" }, 400);
+  }
   return json({ error: "categoryId is not a category in this workspace" }, 400);
 }
 

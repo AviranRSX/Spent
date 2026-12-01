@@ -2,6 +2,7 @@
 
 import { useId, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import { useTranslations } from "next-intl";
 import {
   Dialog,
   DialogContent,
@@ -15,6 +16,9 @@ import { Switch } from "@/components/ui/switch";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { applyCategorize, getCategories } from "@/lib/api";
 import { buildCategorizeApplyPayload } from "@/lib/categorize-review";
+import { pickerCategories } from "@/lib/category-kind";
+import type { CategoryKindFilter } from "@/lib/api";
+import type { Category } from "@/lib/types";
 import { toast } from "sonner";
 import type { CategorizePreview } from "@/lib/api";
 
@@ -194,7 +198,11 @@ export function CategorizeReviewDialog({
                       proposal={p}
                       approved={approvedMap[p.name] ?? false}
                       fallbackName={fallbackMap[p.name] ?? ""}
-                      existingCategories={existingLeafCategories}
+                      existingCategories={pickerCategories(
+                        p.kind,
+                        existingLeafCategories.filter((c) => c.kind === p.kind),
+                        existingLeafCategories.filter((c) => c.kind !== p.kind)
+                      )}
                       onToggle={(v) =>
                         setApprovedMap((prev) => ({ ...prev, [p.name]: v }))
                       }
@@ -271,14 +279,22 @@ function ProposalRow({
   onToggle,
   onFallbackChange,
 }: {
-  proposal: { name: string; transactionIds: number[]; samples: string[] };
+  proposal: { name: string; kind: CategoryKindFilter; transactionIds: number[]; samples: string[] };
   approved: boolean;
   fallbackName: string;
-  existingCategories: Array<{ id: number; name: string }>;
+  /** Leaves of the proposal's kind, plus signed leaves of the other kind. */
+  existingCategories: { same: Category[]; crossKind: Category[] };
   onToggle: (v: boolean) => void;
   onFallbackChange: (name: string) => void;
 }) {
   const selectId = useId();
+  const t = useTranslations("transactions");
+  // A signed category of the other kind that shares a name with one of this
+  // kind would resolve to this kind's category on apply, so it is left out.
+  const sameNames = new Set(existingCategories.same.map((c) => c.name.toLowerCase()));
+  const crossKind = existingCategories.crossKind.filter(
+    (c) => !sameNames.has(c.name.toLowerCase())
+  );
   return (
     <div
       className={`space-y-3 rounded-xl border p-3 transition-colors ${
@@ -329,11 +345,26 @@ function ProposalRow({
           className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm disabled:opacity-50"
         >
           <option value="">{approved ? "Create as new" : "Leave uncategorized"}</option>
-          {existingCategories.map((category) => (
+          {existingCategories.same.map((category) => (
             <option key={category.id} value={category.name}>
               {category.name}
             </option>
           ))}
+          {crossKind.length > 0 ? (
+            <optgroup
+              label={
+                proposal.kind === "expense"
+                  ? t("pickerCountsAsIncome")
+                  : t("pickerCountsAsSpending")
+              }
+            >
+              {crossKind.map((category) => (
+                <option key={category.id} value={category.name}>
+                  {category.name}
+                </option>
+              ))}
+            </optgroup>
+          ) : null}
         </select>
       </div>
     </div>

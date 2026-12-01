@@ -2,9 +2,16 @@ import "server-only";
 
 import { getDb } from "../index";
 import type { Category, CategoryKind } from "@/lib/types";
+import { detectKind } from "../../lib/transfers";
 
 const CATEGORY_COLUMNS =
-  "id, parent_id as parentId, name, color, icon, kind, budget_mode as budgetMode, description";
+  "id, parent_id as parentId, name, color, icon, kind, budget_mode as budgetMode, description, signed";
+
+type CategoryRow = Omit<Category, "signed"> & { signed: number | boolean };
+
+function toCategory(row: CategoryRow): Category {
+  return { ...row, signed: Boolean(row.signed) };
+}
 
 export function getAllCategories(
   workspaceId: number,
@@ -26,20 +33,19 @@ export function getAllCategories(
   }
 
   const sql = `SELECT ${CATEGORY_COLUMNS} FROM categories WHERE ${whereParts.join(" AND ")} ORDER BY name`;
-  return getDb().prepare(sql).all(...params) as Category[];
+  return (getDb().prepare(sql).all(...params) as CategoryRow[]).map(toCategory);
 }
 
 export function getCategoryById(
   workspaceId: number,
   id: number
 ): Category | null {
-  return (
-    (getDb()
-      .prepare(
-        `SELECT ${CATEGORY_COLUMNS} FROM categories WHERE workspace_id = ? AND id = ?`
-      )
-      .get(workspaceId, id) as Category | undefined) ?? null
-  );
+  const row = getDb()
+    .prepare(
+      `SELECT ${CATEGORY_COLUMNS} FROM categories WHERE workspace_id = ? AND id = ?`
+    )
+    .get(workspaceId, id) as CategoryRow | undefined;
+  return row ? toCategory(row) : null;
 }
 
 export function getCategoryByName(
@@ -49,13 +55,12 @@ export function getCategoryByName(
 ): Category | null {
   const kindFilter = kind ? " AND kind = ?" : "";
   const params = kind ? [workspaceId, name, kind] : [workspaceId, name];
-  return (
-    (getDb()
-      .prepare(
-        `SELECT ${CATEGORY_COLUMNS} FROM categories WHERE workspace_id = ? AND name = ? COLLATE NOCASE${kindFilter}`
-      )
-      .get(...params) as Category | undefined) ?? null
-  );
+  const row = getDb()
+    .prepare(
+      `SELECT ${CATEGORY_COLUMNS} FROM categories WHERE workspace_id = ? AND name = ? COLLATE NOCASE${kindFilter}`
+    )
+    .get(...params) as CategoryRow | undefined;
+  return row ? toCategory(row) : null;
 }
 
 /**
@@ -134,6 +139,58 @@ export function updateCategoryBudgetMode(
     )
     .run(mode, workspaceId, id);
   return result.changes > 0;
+}
+
+export type UpdateCategorySignedResult = "ok" | "not-found" | "holds-other-kind";
+
+/**
+ * Rows in a signed category whose natural kind (`detectKind`) is the other
+ * kind: the category flipped them to its own kind.
+ */
+function flippedRows(
+  workspaceId: number,
+  category: Category
+): { id: number; natural: "expense" | "income" }[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT id, description, provider, charged_amount AS amount FROM transactions
+       WHERE workspace_id = ? AND category_id = ? AND kind = ?`
+    )
+    .all(workspaceId, category.id, category.kind) as {
+    id: number;
+    description: string;
+    provider: string;
+    amount: number;
+  }[];
+  const flipped: { id: number; natural: "expense" | "income" }[] = [];
+  for (const row of rows) {
+    const natural = detectKind(row.description, row.provider, row.amount);
+    if (natural !== "transfer" && natural !== category.kind) {
+      flipped.push({ id: row.id, natural });
+    }
+  }
+  return flipped;
+}
+
+/**
+ * Turns "counts both ways" on or off. Turning it off is refused while the
+ * category still holds rows it flipped from the other kind: they would be
+ * stranded in a category that can no longer hold them.
+ */
+export function updateCategorySigned(
+  workspaceId: number,
+  id: number,
+  signed: boolean
+): UpdateCategorySignedResult {
+  const db = getDb();
+  const category = getCategoryById(workspaceId, id);
+  if (!category) return "not-found";
+  if (!signed && category.signed && flippedRows(workspaceId, category).length > 0) {
+    return "holds-other-kind";
+  }
+  db.prepare("UPDATE categories SET signed = ? WHERE workspace_id = ? AND id = ?")
+    .run(signed ? 1 : 0, workspaceId, id);
+  return "ok";
 }
 
 export function setBudgetModesBulk(
@@ -247,6 +304,7 @@ export function createParentCategory(
     kind: input.kind,
     budgetMode: "budgeted",
     description,
+    signed: false,
   };
 }
 
@@ -353,6 +411,7 @@ export function ensureCategory(
     kind,
     budgetMode: "budgeted",
     description: null,
+    signed: false,
   };
 }
 
@@ -403,7 +462,17 @@ export function deleteCategory(
     )
     .get(workspaceId, categoryId) as { count: number };
 
+  // Rows a signed category flipped to its kind go back to their natural kind.
+  // Only a signed category flips rows (transfers never flip), so a mismatch
+  // in an unsigned category is a manual kind change and is kept.
+  const flipped = category.signed ? flippedRows(workspaceId, category) : [];
+
   const run = db.transaction(() => {
+    const resetKind = db.prepare(
+      "UPDATE transactions SET kind = ? WHERE workspace_id = ? AND id = ?"
+    );
+    for (const row of flipped) resetKind.run(row.natural, workspaceId, row.id);
+
     db.prepare(
       `UPDATE transactions
        SET category_id = NULL, category_source = NULL, updated_at = datetime('now')

@@ -2,6 +2,7 @@ import "server-only";
 
 import { getDb } from "../index";
 import { normalizeCurrency } from "@/lib/currency";
+import { detectKind } from "../../lib/transfers";
 import {
   resolveTripMembership,
   type MembershipAssignment,
@@ -166,6 +167,7 @@ export interface TripTransactionRow extends MembershipTransaction {
   categoryId: number | null;
   categoryColor: string | null;
   categorySource: "ai" | "user" | null;
+  provider: string;
   parentName: string | null;
   parentColor: string | null;
 }
@@ -187,7 +189,7 @@ export function loadTripTransactions(
       `SELECT t.id, substr(t.date, 1, 10) AS date,
               t.original_currency AS originalCurrency, t.kind, t.description,
               t.charged_amount AS chargedAmount, t.original_amount AS originalAmount,
-              t.status, t.category_id AS categoryId, t.category_source AS categorySource,
+              t.status, t.category_id AS categoryId, t.category_source AS categorySource, t.provider,
               c.name AS categoryName, c.color AS categoryColor,
               p.name AS parentName, p.color AS parentColor
        FROM transactions t
@@ -316,6 +318,7 @@ export function getTripDetail(workspaceId: number, id: number): TripDetail | nul
       status: m.status,
       // loadTripTransactions drops transfers, so the kind is expense or income.
       kind: m.kind === "income" ? "income" : "expense",
+      naturalKind: detectKind(m.description, m.provider, m.chargedAmount),
       categoryId: m.categoryId,
       categoryName: m.categoryName,
       categoryColor: m.categoryColor,

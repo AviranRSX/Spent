@@ -40,6 +40,7 @@
     "transactions": "תנועות",
     "creditCard": "כרטיס אשראי",
     "trips": "טיולים",
+    "realEstate": "נדל\"ן",
     "settings": "הגדרות",
     "starOnGitHub": "תייגו ב־GitHub",
     "brandTagline": "הכסף שלכם · קוד פתוח"
@@ -316,6 +317,144 @@
       "clear": "חזרה לתצוגה חודשית"
     }
   },
+  "realEstate": {
+    "pageTitle": "נדל\"ן",
+    "since": "מאז {month}",
+    "monthsHeld": "{count, plural, one {חודש אחד} other {# חודשים}}",
+    "editProperty": "עריכת הנכס",
+    "loadError": "לא הצלחנו לטעון את הנכס.",
+    "errorToast": "משהו השתבש. נסו שוב.",
+    "soFar": "עד עכשיו",
+    "tiles": {
+      "purchase": "עלויות רכישה",
+      "mortgage": "משכנתא ששולמה",
+      "rent": "שכר דירה נטו",
+      "expense": "הוצאות נכס",
+      "balance": "מאזן",
+      "purchaseCaption": "{count, plural, =0 {לא נרשם דבר} one {פריט אחד} other {# פריטים}}",
+      "perMonthCaption": "כ־{amount} בחודש",
+      "noneCaption": "לא נרשם דבר",
+      "expenseCaption": "{count, plural, =0 {לא נרשם דבר} one {תשלום אחד} other {# תשלומים}}",
+      "balanceCaption": "כל מה שנכנס פחות כל מה שיצא"
+    },
+    "roles": {
+      "purchase": "רכישה",
+      "mortgage": "משכנתא",
+      "rent": "שכר דירה",
+      "expense": "הוצאה"
+    },
+    "source": {
+      "bank": "בנק",
+      "manual": "ידני"
+    },
+    "chart": {
+      "title": "חודש אחר חודש",
+      "rent": "שכר דירה",
+      "mortgage": "משכנתא",
+      "cumulative": "מצטבר",
+      "label": "שכר דירה ומשכנתא בכל חודש מ{from} עד {to}, עם המאזן המצטבר",
+      "empty": "אין עדיין מה להציג.",
+      "lastMonths": "{count} החודשים האחרונים. במסך רחב יותר מוצגת כל ההיסטוריה."
+    },
+    "table": {
+      "title": "ספר חודשי",
+      "month": "חודש",
+      "mortgage": "משכנתא",
+      "rent": "שכר דירה",
+      "expenses": "הוצאות",
+      "balance": "מאזן",
+      "cumulative": "מצטבר",
+      "showEntries": "הצגת הרשומות של {month}",
+      "noEntries": "אין רשומות בחודש הזה",
+      "noDescription": "ללא תיאור",
+      "openTransaction": "פתיחה בתנועות",
+      "missingRent": "לא התקבל שכר דירה החודש",
+      "showAll": "הצגת כל {count} החודשים",
+      "showRecent": "הצגת 12 החודשים האחרונים"
+    },
+    "purchase": {
+      "title": "עלויות רכישה",
+      "empty": "אין עדיין עלויות רכישה.",
+      "total": "סה\"כ"
+    },
+    "details": {
+      "title": "פרטי הנכס",
+      "empty": "אין עדיין פרטים.",
+      "emptyHint": "שמרו כאן כתובת, גודל, תאריכי חוזה או כל דבר שכדאי שיהיה בהישג יד.",
+      "edit": "עריכה",
+      "dialogTitle": "פרטי הנכס",
+      "dialogBody": "בכל שורה יש תווית וערך. שורות בלי תווית לא נשמרות.",
+      "label": "תווית",
+      "value": "ערך",
+      "labelPlaceholder": "כתובת",
+      "valuePlaceholder": "ערך",
+      "addLine": "הוספת שורה",
+      "removeLine": "הסרת שורה",
+      "savedToast": "הפרטים נשמרו"
+    },
+    "entries": {
+      "title": "רשומות ידניות",
+      "hint": "היסטוריה מלפני ייבוא הבנק, וכל מה שהבנק לא מראה.",
+      "add": "הוספת רשומה",
+      "empty": "אין עדיין רשומות ידניות.",
+      "edit": "עריכת רשומה",
+      "delete": "מחיקת רשומה",
+      "showAll": "הצגת כל {count} הרשומות",
+      "showRecent": "הצגת פחות",
+      "savedToast": "הרשומה נשמרה",
+      "deletedToast": "הרשומה נמחקה",
+      "form": {
+        "titleNew": "רשומה חדשה",
+        "titleEdit": "עריכת רשומה",
+        "body": "רשומות נספרות רק בעמוד הזה. הן לא משנות את התנועות שלכם.",
+        "date": "תאריך",
+        "type": "סוג",
+        "amount": "סכום",
+        "direction": "כיוון",
+        "moneyOut": "יוצא",
+        "moneyIn": "נכנס",
+        "description": "תיאור",
+        "descriptionPlaceholder": "לא חובה",
+        "cancel": "ביטול",
+        "save": "שמירה",
+        "saving": "שומר…",
+        "errors": {
+          "invalid_date": "בחרו תאריך.",
+          "invalid_amount": "הזינו סכום שונה מאפס."
+        }
+      },
+      "deleteDialog": {
+        "title": "למחוק את הרשומה?",
+        "body": "היא תוסר מהספר. אי אפשר לבטל את זה.",
+        "cancel": "ביטול",
+        "confirm": "מחיקה",
+        "deleting": "מוחק…"
+      }
+    },
+    "form": {
+      "titleEdit": "עריכת הנכס",
+      "name": "שם",
+      "namePlaceholder": "הדירה המושכרת",
+      "purchaseDate": "תאריך רכישה",
+      "purchaseDateHint": "הספר החודשי מתחיל מהחודש הזה.",
+      "cancel": "ביטול",
+      "save": "שמירה",
+      "saving": "שומר…",
+      "create": "יצירת נכס",
+      "creating": "יוצר…",
+      "savedToast": "הנכס נשמר",
+      "errors": {
+        "invalid_name": "תנו לנכס שם.",
+        "invalid_date": "בחרו תאריך תקין."
+      }
+    },
+    "empty": {
+      "title": "מעקב אחרי נכס",
+      "body": "ראו כמה נכס מושכר עולה ומכניס: עלויות רכישה, משכנתא, שכר דירה והוצאות, חודש אחר חודש.",
+      "categories": "Spent מוסיף את הקטגוריות משכנתא, הוצאות נכס ושכר דירה. תייקו אליהן תנועות בנק והן יופיעו כאן.",
+      "mobile": "הוסיפו נכס ב־Spent במחשב כדי לראות אותו כאן."
+    }
+  },
   "transactions": {
     "pageTitle": "תנועות",
     "filterAll": "כל הפעילות",
@@ -381,7 +520,12 @@
     "markAsTransfer": "סמן כהעברה",
     "paginationRange": "{from} עד {to} מתוך {total}",
     "previous": "הקודם",
-    "next": "הבא"
+    "next": "הבא",
+    "pickerCountsAsIncome": "נספרת כהכנסה",
+    "pickerCountsAsSpending": "נספרת כהוצאה",
+    "pickerMoveBackToIncome": "החזרה להכנסות",
+    "pickerMoveBackToSpending": "החזרה להוצאות",
+    "rowAlwaysCategorize": "לסווג תמיד כך…"
   },
   "dashboard": {
     "syncing": "מסנכרן…",
@@ -609,6 +753,10 @@
       "tracking": "מעקב",
       "noBudget": "ללא תקציב",
       "deleteTitle": "מחיקת קטגוריה",
+      "signedLabel": "נספרת בשני הכיוונים",
+      "signedHint": "מאפשרת לשייך לכאן הכנסות והוצאות, כשהחזרים מקוזזים ממנה.",
+      "signedOffHoldsOtherKind": "בקטגוריה עדיין יש עסקאות מהסוג השני. קודם העבירו אותן לקטגוריה אחרת.",
+      "signedSaveFailed": "לא הצלחנו לשמור את ההגדרה. נסו שוב.",
       "deleteHint": "מוחקת את הקטגוריה לצמיתות. כל העסקאות המשויכות יהפכו ללא מסווגות.",
       "deleteParentHint": "מחקו כל תת-קטגוריה מהרשימה לפני שאפשר למחוק את הקבוצה.",
       "deleteButton": "מחיקת קטגוריה",
@@ -827,7 +975,11 @@
     "Flights": "טיסות",
     "Hotels": "בתי מלון",
     "Activities": "אטרקציות ופעילויות",
-    "Travel Insurance": "ביטוח נסיעות"
+    "Travel Insurance": "ביטוח נסיעות",
+    "Real Estate": "נדל\"ן",
+    "Mortgage": "משכנתא",
+    "Property Expenses": "הוצאות נכס",
+    "Rent": "שכר דירה"
   },
   "banks": {
     "isracard": {
@@ -1116,5 +1268,41 @@
     "colAmount": "סכום",
     "colPurchases": "רכישות",
     "colShare": "חלק"
+  },
+  "rules": {
+    "dialogTitle": "לסווג תמיד כך",
+    "dialogDescription": "כל עסקה עם התיאור הזה ובסכום של בדיוק {amount} תשויך לקטגוריה שתבחרו. סכומים אחרים לא ישתנו.",
+    "category": "קטגוריה",
+    "categoryPlaceholder": "בחרו קטגוריה",
+    "validFrom": "בתוקף מתאריך",
+    "validFromHint": "ריק: ללא תאריך התחלה.",
+    "validUntil": "בתוקף עד",
+    "validUntilHint": "למשל, סיום החוזה. ריק: ללא תאריך סיום.",
+    "invalidRange": "תאריך הסיום חייב להיות באותו יום או אחרי תאריך ההתחלה.",
+    "applyToPast": "{count, plural, =0 {עדיין אין עסקאות תואמות נוספות} one {להחיל גם על עסקה קודמת אחת תואמת} other {להחיל גם על # עסקאות קודמות תואמות}}",
+    "create": "יצירת כלל",
+    "saving": "שומר…",
+    "save": "שמירה",
+    "cancel": "ביטול",
+    "createdToast": "{count, plural, =0 {הכלל נוצר} one {הכלל נוצר והוחל על עסקה נוספת אחת} other {הכלל נוצר והוחל על # עסקאות נוספות}}",
+    "errorToast": "לא הצלחנו לשמור את הכלל",
+    "listTitle": "כללי סיווג",
+    "listDescription": "כלל משייך תיאור אחד בסכום מדויק אחד לקטגוריה, למשל צ׳ק של שכר דירה. יוצרים כלל מתפריט הפעולות של עסקה. כדי לשנות את הסכום, מחקו את הכלל וצרו חדש.",
+    "listEmpty": "אין עדיין כללים.",
+    "datesAny": "בכל תאריך",
+    "datesFrom": "מ־{from}",
+    "datesUntil": "עד {until}",
+    "datesBetween": "{from} עד {until}",
+    "endingSoon": "מסתיים בקרוב",
+    "extend": "הארכה",
+    "newEndDate": "תאריך סיום חדש",
+    "extendedToast": "הכלל יסתיים עכשיו ב־{date}",
+    "letItEnd": "לתת לו להסתיים",
+    "letEndToast": "הכלל יסתיים בתאריך שלו",
+    "delete": "מחיקת כלל",
+    "deleteTitle": "למחוק את הכלל?",
+    "deleteDescription": "עסקאות שהכלל כבר שייך נשארות בקטגוריה שלהן. עסקאות חדשות יעברו את הסיווג הרגיל.",
+    "deletedToast": "הכלל נמחק",
+    "endingItem": "כלל מסתיים: <description></description> בסכום <amount></amount> בקטגוריה {category} מסתיים ב־{date}"
   }
 }

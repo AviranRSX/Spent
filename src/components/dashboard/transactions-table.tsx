@@ -25,6 +25,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -38,6 +39,7 @@ import {
   ArrowUpRight,
   Wallet,
   Tags,
+  Repeat,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { formatCurrency, formatDate } from "@/lib/formatters";
@@ -52,6 +54,9 @@ import {
   getTripMemberships,
 } from "@/lib/api";
 import { TripBulkBar } from "@/components/trips/trip-bulk-bar";
+import { CrossKindMenuItems } from "@/components/transactions/cross-kind-menu-items";
+import { CreateRuleDialog } from "@/components/transactions/create-rule-dialog";
+import { pickerCategories } from "@/lib/category-kind";
 import { TripCategoryPrompt } from "@/components/trips/trip-category-prompt";
 import { TRIP_KEYS, useInvalidateTrips } from "@/components/trips/use-trip-actions";
 import { isTravelCategoryName, tripPromptSuggestions } from "@/lib/trips/prompt";
@@ -162,6 +167,7 @@ export function TransactionsTable({
     categoryName: string;
     suggestions: TripRef[];
   } | null>(null);
+  const [ruleTxn, setRuleTxn] = useState<TransactionWithCategory | null>(null);
 
   const tripInfoQuery = useQuery({
     queryKey: [...TRIP_KEYS.memberships, pageIds],
@@ -193,6 +199,11 @@ export function TransactionsTable({
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
       queryClient.invalidateQueries({ queryKey: ["summary"] });
       queryClient.invalidateQueries({ queryKey: ["transactions-summary"] });
+      if (category.kind !== txn.kind) {
+        // A cross-kind move changes income and expense totals.
+        queryClient.invalidateQueries({ queryKey: ["home"] });
+        queryClient.invalidateQueries({ queryKey: ["real-estate"] });
+      }
       // A category change can move a row into or out of the needs-a-trip queue.
       invalidateTrips();
       // The trip prompt assigns trips, which the phone leaves to the PC.
@@ -252,6 +263,17 @@ export function TransactionsTable({
     if (rowKind === "expense") return expenseCategoriesQuery.data ?? [];
     return [];
   };
+  const crossKindFor = (txn: TransactionWithCategory, rowKind: "expense" | "income") =>
+    pickerCategories(
+      rowKind,
+      categoriesForKind(rowKind),
+      categoriesForKind(rowKind === "income" ? "expense" : "income"),
+      txn.naturalKind
+    );
+  const crossKindProps = (groups: { crossKind: Category[]; moveBack: boolean }) => ({
+    categories: groups.crossKind,
+    moveBack: groups.moveBack,
+  });
 
   const accountOptions = integrations
     .map((integration) => {
@@ -392,7 +414,8 @@ export function TransactionsTable({
             {categoryName}
           </Badge>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
+        {/* The trigger is a small badge; size the list to its names instead. */}
+        <DropdownMenuContent align="start" className="w-auto min-w-48">
           {categoriesForKind(categoryKind).map((cat) => (
             <DropdownMenuItem
               key={cat.id}
@@ -407,6 +430,12 @@ export function TransactionsTable({
               {translateCategoryName(cat.name, tCat)}
             </DropdownMenuItem>
           ))}
+          <CrossKindMenuItems
+            rowKind={categoryKind === "income" ? "income" : "expense"}
+            {...crossKindProps(crossKindFor(txn, categoryKind === "income" ? "income" : "expense"))}
+            currentCategoryId={txn.categoryId}
+            onPick={(cat) => handleCategoryChange(txn, cat)}
+          />
         </DropdownMenuContent>
       </DropdownMenu>
       {txn.needsReview && (
@@ -795,6 +824,16 @@ export function TransactionsTable({
                                       {opt.label}
                                     </DropdownMenuItem>
                                   ))}
+                                  {/* Rules only ever file expense and income rows. */}
+                                  {txn.kind !== "transfer" && (
+                                    <>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem onClick={() => setRuleTxn(txn)}>
+                                        <Repeat className="me-2 h-3.5 w-3.5" />
+                                        {t("rowAlwaysCategorize")}
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
                                 </DropdownMenuContent>
                               </DropdownMenu>
                             </TableCell>
@@ -847,6 +886,12 @@ export function TransactionsTable({
             onDone={() => setSelectedIds(new Set())}
           />
         </>
+      ) : null}
+      {!IS_MOBILE && ruleTxn ? (
+        <CreateRuleDialog
+          transaction={ruleTxn}
+          onClose={() => setRuleTxn(null)}
+        />
       ) : null}
       {!IS_MOBILE && tripPrompt ? (
         <TripCategoryPrompt

@@ -4,6 +4,7 @@ import {
   setCategoryParent,
   updateCategoryBudgetMode,
   updateCategoryDescription,
+  updateCategorySigned,
 } from "@/server/db/queries/categories";
 import { getWorkspaceIdFromRequest } from "@/server/lib/workspace-context";
 
@@ -31,6 +32,7 @@ export async function PATCH(
     budgetMode?: unknown;
     description?: unknown;
     parentId?: unknown;
+    signed?: unknown;
   };
 
   let applied = false;
@@ -72,6 +74,29 @@ export async function PATCH(
     );
     if (!ok) {
       return NextResponse.json({ error: "not found" }, { status: 404 });
+    }
+    applied = true;
+  }
+
+  if (typed.signed !== undefined) {
+    if (typeof typed.signed !== "boolean") {
+      return NextResponse.json(
+        { error: "signed must be a boolean" },
+        { status: 400 }
+      );
+    }
+    const signedResult = updateCategorySigned(workspaceId, categoryId, typed.signed);
+    if (signedResult === "not-found") {
+      return NextResponse.json({ error: "not found" }, { status: 404 });
+    }
+    if (signedResult === "holds-other-kind") {
+      return NextResponse.json(
+        {
+          error: "holds-other-kind",
+          message: "This category still holds rows of the other kind. Move them first.",
+        },
+        { status: 400 }
+      );
     }
     applied = true;
   }

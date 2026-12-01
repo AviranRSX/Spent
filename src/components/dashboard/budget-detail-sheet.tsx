@@ -69,6 +69,22 @@ import { isRefund } from "@/lib/money-direction";
 import { Switch } from "@/components/ui/switch";
 import { IS_MOBILE } from "@/lib/platform";
 import type { Category, TransactionWithCategory } from "@/lib/types";
+import { pickerCategories } from "@/lib/category-kind";
+import { CrossKindMenuItems } from "@/components/transactions/cross-kind-menu-items";
+
+/** The row's own-kind categories, then signed ones of the other kind (or its natural kind's, to move it back). */
+function rowPickerGroups(categories: Category[], row: TransactionWithCategory) {
+  const kind = row.kind === "income" ? "income" : "expense";
+  return {
+    kind,
+    ...pickerCategories(
+      kind,
+      categories.filter((c) => c.kind === kind),
+      categories.filter((c) => c.kind !== kind),
+      row.naturalKind
+    ),
+  } as const;
+}
 import type { CategoryChildBreakdown } from "@/lib/api";
 
 const ICON_MAP: Record<string, LucideIcon> = {
@@ -171,6 +187,9 @@ function DetailContent({ data }: { data: CategoryDetail }) {
   const handleChangeCategory = async (id: number, categoryId: number) => {
     await updateTransactionCategory(id, categoryId);
     invalidate();
+    // The pick may be cross-kind, which changes income and expense totals.
+    queryClient.invalidateQueries({ queryKey: ["home"] });
+    queryClient.invalidateQueries({ queryKey: ["real-estate"] });
   };
 
   const handleToggleMode = async (checked: boolean) => {
@@ -437,6 +456,7 @@ function DetailContent({ data }: { data: CategoryDetail }) {
                     isMixedTransferDetail && t.kind === "income"
                       ? -t.chargedAmount
                       : t.chargedAmount;
+                  const picker = rowPickerGroups(categoriesQuery.data ?? [], t);
                   return (
                     <li
                       key={t.id}
@@ -462,13 +482,7 @@ function DetailContent({ data }: { data: CategoryDetail }) {
                           <ChevronDown className="h-3 w-3 text-muted-foreground" />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end">
-                          {(categoriesQuery.data ?? [])
-                            .filter(
-                              (cat) =>
-                                cat.kind ===
-                                (t.kind === "income" ? "income" : "expense")
-                            )
-                            .map((cat) => (
+                          {picker.same.map((cat) => (
                               <DropdownMenuItem
                                 key={cat.id}
                                 onClick={() => handleChangeCategory(t.id, cat.id)}
@@ -480,6 +494,13 @@ function DetailContent({ data }: { data: CategoryDetail }) {
                                 {cat.name}
                               </DropdownMenuItem>
                             ))}
+                          <CrossKindMenuItems
+                            rowKind={picker.kind}
+                            categories={picker.crossKind}
+                            moveBack={picker.moveBack}
+                            currentCategoryId={t.categoryId}
+                            onPick={(cat) => handleChangeCategory(t.id, cat.id)}
+                          />
                         </DropdownMenuContent>
                       </DropdownMenu>
                       <div
@@ -614,6 +635,7 @@ function NeedsReviewSection({
             invertIncomeTransfers && t.kind === "income"
               ? -t.chargedAmount
               : t.chargedAmount;
+          const picker = rowPickerGroups(categories, t);
           return (
             <li
               key={t.id}
@@ -645,12 +667,7 @@ function NeedsReviewSection({
                   <ChevronDown className="h-3 w-3 text-muted-foreground" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {categories
-                    .filter(
-                      (cat) =>
-                        cat.kind === (t.kind === "income" ? "income" : "expense")
-                    )
-                    .map((cat) => (
+                  {picker.same.map((cat) => (
                       <DropdownMenuItem
                         key={cat.id}
                         onClick={() => onChange(t.id, cat.id)}
@@ -662,6 +679,13 @@ function NeedsReviewSection({
                         {cat.name}
                       </DropdownMenuItem>
                     ))}
+                  <CrossKindMenuItems
+                    rowKind={picker.kind}
+                    categories={picker.crossKind}
+                    moveBack={picker.moveBack}
+                    currentCategoryId={t.categoryId}
+                    onPick={(cat) => onChange(t.id, cat.id)}
+                  />
                 </DropdownMenuContent>
               </DropdownMenu>
               <Button

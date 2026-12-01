@@ -104,10 +104,11 @@ export function getAutoBudgetAverage(
   for (const { from, to } of periods) {
     const rows = db
       .prepare(
-        `SELECT category_id as categoryId, SUM(CASE WHEN kind = 'expense' THEN -charged_amount ELSE ABS(charged_amount) END) as amount
-         FROM transactions
-         WHERE workspace_id = ? AND date >= ? AND date <= ? AND status = 'completed' AND category_id IS NOT NULL
-         GROUP BY category_id`
+        `SELECT t.category_id as categoryId, SUM(CASE WHEN c.kind = 'income' THEN t.charged_amount ELSE -t.charged_amount END) as amount
+         FROM transactions t
+         JOIN categories c ON c.id = t.category_id AND c.workspace_id = t.workspace_id
+         WHERE t.workspace_id = ? AND t.date >= ? AND t.date <= ? AND t.status = 'completed' AND t.category_id IS NOT NULL
+         GROUP BY t.category_id`
       )
       .all(workspaceId, from, to) as AutoSpend[];
 

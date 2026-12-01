@@ -37,6 +37,7 @@ import {
   setCategoryParent,
   updateBudget,
   updateCategoryBudgetMode,
+  updateCategorySigned,
   updateCategoryDescription,
 } from "@/lib/api";
 import type { Category, CategoryWithData } from "@/lib/types";
@@ -144,11 +145,7 @@ function Body({
       </SheetHeader>
 
       <div className="flex-1 space-y-6 p-6">
-        {!category.parentId && data?.isParent !== true ? (
-          <BudgetSection category={category} data={data} />
-        ) : (
-          <BudgetSection category={category} data={data} />
-        )}
+        <BudgetSection category={category} data={data} isParentGroup={isParentGroup} />
 
         <GroupSection
           category={category}
@@ -295,12 +292,31 @@ function DeleteCategorySection({
 function BudgetSection({
   category,
   data,
+  isParentGroup,
 }: {
   category: Category;
   data: CategoryWithData | null;
+  /** Groups hold no rows, so "counts both ways" is hidden for them. */
+  isParentGroup: boolean;
 }) {
   const queryClient = useQueryClient();
   const isBudgeted = category.budgetMode === "budgeted";
+  const t = useTranslations("settings.categories");
+
+  const signedMutation = useMutation({
+    mutationFn: (next: boolean) => updateCategorySigned(category.id, next),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["summary"] });
+      queryClient.invalidateQueries({ queryKey: ["categories"] });
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof Error && err.message.includes("holds-other-kind")
+          ? t("signedOffHoldsOtherKind")
+          : t("signedSaveFailed")
+      );
+    },
+  });
 
   const modeMutation = useMutation({
     mutationFn: (next: "budgeted" | "tracking") =>
@@ -394,6 +410,25 @@ function BudgetSection({
             ) : null}
           </div>
         ) : null}
+
+        {isParentGroup && !category.signed ? null : (
+          <div className="mt-4 flex items-start justify-between gap-4 border-t border-border pt-4">
+            <div className="min-w-0 flex-1 space-y-1">
+              <Label
+                htmlFor={`signed-${category.id}`}
+                className="text-sm font-medium"
+              >
+                {t("signedLabel")}
+              </Label>
+              <p className="text-xs text-muted-foreground">{t("signedHint")}</p>
+            </div>
+            <Switch
+              id={`signed-${category.id}`}
+              checked={category.signed}
+              onCheckedChange={(next) => signedMutation.mutate(next)}
+            />
+          </div>
+        )}
       </div>
     </section>
   );

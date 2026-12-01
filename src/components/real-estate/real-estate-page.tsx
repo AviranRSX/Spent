@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { Pencil } from "lucide-react";
 import { PageHeader } from "@/components/layout/app-shell";
+import { ExportPdfButton } from "@/components/reports/export-pdf-button";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getRealEstate } from "@/lib/api";
@@ -94,10 +95,13 @@ function PropertyHeader({ property, ledger }: { property: Property; ledger: Prop
         </div>
         {/* The property is edited on the PC only. */}
         {!IS_MOBILE ? (
-          <Button variant="outline" size="sm" onClick={() => setEditing(true)} className="gap-1.5 self-start">
-            <Pencil className="size-3.5" aria-hidden="true" />
-            {t("editProperty")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            <ExportPdfButton href="/report/real-estate" />
+            <Button variant="outline" size="sm" onClick={() => setEditing(true)} className="gap-1.5">
+              <Pencil className="size-3.5" aria-hidden="true" />
+              {t("editProperty")}
+            </Button>
+          </div>
         ) : null}
       </div>
       {editing ? <PropertyFormDialog property={property} onClose={() => setEditing(false)} /> : null}

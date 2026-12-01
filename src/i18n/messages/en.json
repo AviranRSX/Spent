@@ -1267,7 +1267,11 @@
     "colCategory": "Category",
     "colAmount": "Amount",
     "colPurchases": "Purchases",
-    "colShare": "Share"
+    "colShare": "Share",
+    "realEstateTitle": "Property report",
+    "includeEntries": "Include every entry",
+    "entriesTitle": "All entries",
+    "colType": "Type"
   },
   "rules": {
     "dialogTitle": "Always categorize like this",

@@ -38,18 +38,11 @@ interface ChartPoint {
 export function PropertyChart({ months, currentMonth }: { months: LedgerMonth[]; currentMonth: string }) {
   const t = useTranslations("realEstate");
   const locale = useLocale() as Locale;
-  const isRtl = locale === "he";
   const narrow = useIsMobile();
   const shown = narrow && months.length > NARROW_MONTHS ? months.slice(-NARROW_MONTHS) : months;
   const trimmed = shown.length < months.length;
 
-  const data: ChartPoint[] = shown.map((m) => ({
-    month: m.month,
-    rent: m.rent,
-    mortgage: -m.mortgage,
-    cumulative: m.cumulative,
-    isCurrent: m.month === currentMonth,
-  }));
+  const data = toChartPoints(shown, currentMonth);
   const hasData = months.some((m) => m.rows.length > 0);
 
   if (!hasData) {
@@ -69,10 +62,50 @@ export function PropertyChart({ months, currentMonth }: { months: LedgerMonth[];
     <CardShell label={t("chart.title")} action={<ChartLegend />}>
       <figure className="m-0">
         <figcaption className="sr-only">{t("chart.label", { from, to })}</figcaption>
-        {/* The chart is mirrored by hand (reversed axis, swapped sides). An RTL
-            parent would also flip SVG text anchors and push ticks into the plot. */}
-        <div className="h-60 w-full md:h-72" dir="ltr">
-          <ResponsiveContainer width="100%" height="100%">
+        <div className="h-60 w-full md:h-72">
+          <PropertyChartPlot data={data} />
+        </div>
+        {trimmed ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            {t("chart.lastMonths", { count: NARROW_MONTHS })}
+          </p>
+        ) : null}
+      </figure>
+    </CardShell>
+  );
+}
+
+/** Every month, sized for an A4 report. */
+export function PropertyChartPrint({ months, width }: { months: LedgerMonth[]; width: number }) {
+  return (
+    <div className="space-y-2">
+      <ChartLegend />
+      <div className="h-64">
+        <PropertyChartPlot data={toChartPoints(months, "")} fixedWidth={width} />
+      </div>
+    </div>
+  );
+}
+
+function toChartPoints(months: LedgerMonth[], currentMonth: string): ChartPoint[] {
+  return months.map((m) => ({
+    month: m.month,
+    rent: m.rent,
+    mortgage: -m.mortgage,
+    cumulative: m.cumulative,
+    isCurrent: m.month === currentMonth,
+  }));
+}
+
+function PropertyChartPlot({ data, fixedWidth }: { data: ChartPoint[]; fixedWidth?: number }) {
+  const t = useTranslations("realEstate");
+  const locale = useLocale() as Locale;
+  const isRtl = locale === "he";
+  return (
+    // The chart is mirrored by hand (reversed axis, swapped sides). An RTL
+    // parent would also flip SVG text anchors and push ticks into the plot.
+    <div className="h-full w-full" dir="ltr">
+          <ResponsiveContainer width={fixedWidth ?? "100%"} height="100%">
             <ComposedChart
               data={data}
               margin={{ top: 8, right: 8, bottom: 0, left: 8 }}
@@ -158,14 +191,7 @@ export function PropertyChart({ months, currentMonth }: { months: LedgerMonth[];
               />
             </ComposedChart>
           </ResponsiveContainer>
-        </div>
-        {trimmed ? (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {t("chart.lastMonths", { count: NARROW_MONTHS })}
-          </p>
-        ) : null}
-      </figure>
-    </CardShell>
+    </div>
   );
 }
 

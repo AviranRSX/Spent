@@ -1267,7 +1267,11 @@
     "colCategory": "קטגוריה",
     "colAmount": "סכום",
     "colPurchases": "רכישות",
-    "colShare": "חלק"
+    "colShare": "חלק",
+    "realEstateTitle": "דוח נכס",
+    "includeEntries": "לכלול את כל הרשומות",
+    "entriesTitle": "כל הרשומות",
+    "colType": "סוג"
   },
   "rules": {
     "dialogTitle": "לסווג תמיד כך",

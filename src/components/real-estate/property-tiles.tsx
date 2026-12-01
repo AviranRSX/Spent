@@ -8,7 +8,14 @@ import { isolateLtr } from "@/lib/trips/format";
 import type { LedgerRole, PropertyLedger } from "@/lib/real-estate/ledger";
 import type { Locale } from "@/i18n/routing";
 
-type TileKey = LedgerRole | "balance";
+export type TileKey = LedgerRole | "balance";
+
+export interface PropertyTile {
+  key: TileKey;
+  value: string;
+  caption: string;
+  tone?: string;
+}
 
 const TILE_GRID = "grid grid-cols-2 gap-4 md:gap-5 lg:grid-cols-5 lg:gap-6";
 
@@ -27,7 +34,8 @@ function monthlyAverage(ledger: PropertyLedger, role: "mortgage" | "rent"): numb
   return months.reduce((sum, m) => sum + m[role], 0) / months.length;
 }
 
-export function PropertyTiles({ ledger }: { ledger: PropertyLedger }) {
+/** Shared by the page and the printed report, so both show the same figures. */
+export function usePropertyTiles(ledger: PropertyLedger): PropertyTile[] {
   const t = useTranslations("realEstate.tiles");
   const locale = useLocale() as Locale;
   const { totals } = ledger;
@@ -40,7 +48,7 @@ export function PropertyTiles({ ledger }: { ledger: PropertyLedger }) {
   };
 
   // Costs show as positive spend; a net refund shows with a minus.
-  const tiles: { key: TileKey; value: string; caption: string; tone?: string }[] = [
+  return [
     {
       key: "purchase",
       value: formatWholeSpend(-totals.purchase, locale),
@@ -73,6 +81,11 @@ export function PropertyTiles({ ledger }: { ledger: PropertyLedger }) {
             : "text-[var(--status-over)]",
     },
   ];
+}
+
+export function PropertyTiles({ ledger }: { ledger: PropertyLedger }) {
+  const t = useTranslations("realEstate.tiles");
+  const tiles = usePropertyTiles(ledger);
 
   return (
     <div className={TILE_GRID}>

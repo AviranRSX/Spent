@@ -28,35 +28,46 @@ function positiveInt(name, value) {
   return n;
 }
 
+function nonNegativeInt(name, value) {
+  const n = /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!Number.isSafeInteger(n)) throw new UsageError(`--${name} must be a non-negative integer`);
+  return n;
+}
+
 export function parseCliArgs(argv, env = process.env) {
-  const { values } = parseArgs({
-    args: argv,
-    options: {
-      variant: { type: "string", multiple: true },
-      baseline: { type: "string" },
-      halves: { type: "string" },
-      runs: { type: "string" },
-      "batch-size": { type: "string" },
-      "num-ctx": { type: "string" },
-      k: { type: "string" },
-      "leumi-file": { type: "string" },
-      workspace: { type: "string" },
-      until: { type: "string" },
-      provider: { type: "string" },
-      model: { type: "string" },
-      "ollama-url": { type: "string" },
-      "exclude-file": { type: "string" },
-      "conventions-file": { type: "string" },
-      out: { type: "string" },
-      db: { type: "string" },
-      "tmp-dir": { type: "string" },
-      "min-free-ram-mb": { type: "string" },
-      "vram-fraction": { type: "string" },
-      resplit: { type: "boolean" },
-    },
-    strict: true,
-  });
-  const v = { ...DEFAULTS, ...values };
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: {
+        variant: { type: "string", multiple: true },
+        baseline: { type: "string" },
+        halves: { type: "string" },
+        runs: { type: "string" },
+        "batch-size": { type: "string" },
+        "num-ctx": { type: "string" },
+        k: { type: "string" },
+        "leumi-file": { type: "string" },
+        workspace: { type: "string" },
+        until: { type: "string" },
+        provider: { type: "string" },
+        model: { type: "string" },
+        "ollama-url": { type: "string" },
+        "exclude-file": { type: "string" },
+        "conventions-file": { type: "string" },
+        out: { type: "string" },
+        db: { type: "string" },
+        "tmp-dir": { type: "string" },
+        "min-free-ram-mb": { type: "string" },
+        "vram-fraction": { type: "string" },
+        resplit: { type: "boolean" },
+      },
+      strict: true,
+    });
+  } catch (error) {
+    throw new UsageError(error.message);
+  }
+  const v = { ...DEFAULTS, ...parsed.values };
   const dataDir = env.SPENT_DATA_DIR ? path.resolve(env.SPENT_DATA_DIR) : path.resolve("data");
   const out = path.resolve(v.out ?? path.join(dataDir, "eval"));
   const halves = v.halves.split(",").map((h) => h.trim());
@@ -79,7 +90,7 @@ export function parseCliArgs(argv, env = process.env) {
     runs: positiveInt("runs", v.runs),
     batchSize: positiveInt("batch-size", v["batch-size"]),
     numCtx: positiveInt("num-ctx", v["num-ctx"]),
-    k: v.k === undefined ? null : Number(v.k),
+    k: v.k === undefined ? null : nonNegativeInt("k", v.k),
     leumiFile: v["leumi-file"] ? path.resolve(v["leumi-file"]) : null,
     workspace: v.workspace,
     until: v.until,
@@ -125,11 +136,13 @@ export function assertTmpDirOutsideRepo(tmpDir, repoRoot) {
 }
 
 /**
- * Copies the source database into a fresh temp dir without writing to it.
- * With no -wal or -shm beside it, no connection has WAL content, so a byte
- * copy is complete (opening it read-only would create -wal and -shm files).
- * Otherwise a read-only connection runs VACUUM INTO; the files it needs
- * already exist. Returns the temp dir, which holds spent.db.
+ * Copies the source database into a fresh temp dir without writing to it or
+ * creating files beside it. Returns the temp dir, which holds spent.db.
+ * - No -wal and no -shm: no connection has WAL content; a byte copy is complete.
+ * - A -wal but no -shm: a writer crashed. spent.db and spent.db-wal are copied
+ *   and SQLite recovers the WAL in the copy; the source is never opened.
+ * - A -shm: a live connection. A read-only handle runs VACUUM INTO; the
+ *   files it needs already exist.
  */
 export function copyDatabaseReadOnly(source, tmpParent) {
   if (!fs.existsSync(source)) throw new UsageError(`Database not found: ${source}`);
@@ -137,16 +150,18 @@ export function copyDatabaseReadOnly(source, tmpParent) {
   const dir = fs.mkdtempSync(path.join(tmpParent, "spent-eval-"));
   const target = path.join(dir, "spent.db");
   try {
-    if (!fs.existsSync(`${source}-wal`) && !fs.existsSync(`${source}-shm`)) {
-      fs.copyFileSync(source, target);
-    } else {
+    if (fs.existsSync(`${source}-shm`)) {
       const db = new Database(source, { readonly: true, fileMustExist: true });
       try {
         db.exec(`VACUUM INTO '${target.replaceAll("'", "''")}'`);
       } finally {
         db.close();
       }
+    } else {
+      fs.copyFileSync(source, target);
+      if (fs.existsSync(`${source}-wal`)) fs.copyFileSync(`${source}-wal`, `${target}-wal`);
     }
+    // Opening the copy read-write replays a copied WAL there.
     const copy = new Database(target);
     try {
       const check = copy.pragma("quick_check", { simple: true });
@@ -199,80 +214,54 @@ const LAMBDA = 10;
 const fmt = (x, digits = 3) => (Number.isFinite(x) ? x.toFixed(digits) : "n/a");
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
 
-function spread(values, digits = 3) {
-  const m = mean(values);
-  if (values.length < 2) return fmt(m, digits);
-  return `${fmt(m, digits)} (${fmt(Math.min(...values), digits)} to ${fmt(Math.max(...values), digits)})`;
+function stats(values) {
+  return { mean: mean(values), min: Math.min(...values), max: Math.max(...values) };
+}
+
+function configKey(config) {
+  return JSON.stringify(config ?? null);
 }
 
 /**
- * KPIs at t = 4, lambda = 10 per variant and half, averaged over repeats (the
- * range across repeats in brackets). Expected cost and Brier use
+ * KPIs at t = 4, lambda = 10 per variant and half over the decision rows,
+ * with mean, min and max over repeats. Expected cost and Brier use
  * category-balanced weights; the rest are unweighted. Token and time per row
- * count each (variant, repeat, batch) once, over the final attempt's rows.
+ * count each (variant, repeat, batch) once.
  */
-export function renderReport({ meta, decisionRows, allRows, variants, halves, metrics }) {
+export function computeKpis({ meta, decisionRows, allRows, variants, halves, metrics }) {
   const { summarize, balancedWeights } = metrics;
-  const lines = [
-    `# Categorization benchmark ${meta.runId}`,
-    "",
-    `Provider ${meta.provider}, model ${meta.model}. Halves: ${halves.join(", ")}. Runs: ${meta.args.runs}.`,
-    `KPIs at t = ${T}, lambda = ${LAMBDA}. Expected cost and Brier are category-balanced; the rest are unweighted. Values are the mean over repeats (range in brackets).`,
-    "",
-  ];
-  if (meta.warnings.length > 0) {
-    lines.push("## Warnings", "", ...meta.warnings.map((w) => `- ${w}`), "");
-  }
-
-  lines.push(
-    "## KPIs",
-    "",
-    "| Variant | Half | Rows | Expected cost | Brier | Cost (unweighted) | Accuracy | Review rate | Silent error rate | Invalid |",
-    "|---|---|---|---|---|---|---|---|---|---|"
-  );
-  for (const variant of variants) {
-    const status = meta.variantStatus[variant];
-    if (status !== "ok") {
-      lines.push(`| ${variant} | all | | ${status} | | | | | | |`);
-      continue;
-    }
-    for (const half of halves) {
-      const byRepeat = new Map();
-      for (const r of decisionRows) {
-        if (r.variant !== variant || r.half !== half) continue;
-        if (!byRepeat.has(r.repeat)) byRepeat.set(r.repeat, []);
-        byRepeat.get(r.repeat).push(r);
-      }
-      if (byRepeat.size === 0) continue;
-      const k = { cost: [], brier: [], uCost: [], acc: [], review: [], silent: [], invalid: [] };
-      let n = 0;
-      for (const rows of byRepeat.values()) {
-        n = rows.length;
-        const balanced = summarize(rows, { t: T, lambda: LAMBDA, weights: balancedWeights(rows) });
-        const flat = summarize(rows, { t: T, lambda: LAMBDA, weights: rows.map(() => 1 / rows.length) });
-        k.cost.push(balanced.cost);
-        k.brier.push(balanced.brier);
-        k.uCost.push(flat.cost);
-        k.acc.push(flat.accuracy);
-        k.review.push(flat.reviewRate);
-        k.silent.push(flat.silentErrorRate);
-        k.invalid.push(rows.filter((r) => r.invalid || r.predicted === null).length);
-      }
-      lines.push(
-        `| ${variant} | ${half} | ${n} | ${spread(k.cost)} | ${spread(k.brier)} | ${spread(k.uCost)} | ${spread(k.acc)} | ${spread(k.review)} | ${spread(k.silent)} | ${spread(k.invalid, 1)} |`
-      );
-    }
-  }
-
-  lines.push(
-    "",
-    "## Cost of a call",
-    "",
-    "| Variant | Prompt tokens per row | Wall time per row (ms) | Truncated rows | Resource-limited rows |",
-    "|---|---|---|---|---|"
-  );
+  const out = { runId: meta.runId, t: T, lambda: LAMBDA, variants: {} };
   for (const variant of variants) {
     const rows = decisionRows.filter((r) => r.variant === variant);
+    const entry = { status: meta.variantStatus[variant] ?? "not run", halves: {} };
+    entry.configs = [...new Set(rows.map((r) => configKey(r.config)))].map((k) => JSON.parse(k));
+    if (entry.status === "ok") {
+      for (const half of halves) {
+        const byRepeat = new Map();
+        for (const r of rows) {
+          if (r.half !== half) continue;
+          if (!byRepeat.has(r.repeat)) byRepeat.set(r.repeat, []);
+          byRepeat.get(r.repeat).push(r);
+        }
+        if (byRepeat.size === 0) continue;
+        const k = { expectedCost: [], brier: [], cost: [], accuracy: [], reviewRate: [], silentErrorRate: [], invalid: [] };
+        let n = 0;
+        for (const repeatRows of byRepeat.values()) {
+          n = repeatRows.length;
+          const balanced = summarize(repeatRows, { t: T, lambda: LAMBDA, weights: balancedWeights(repeatRows) });
+          const flat = summarize(repeatRows, { t: T, lambda: LAMBDA, weights: repeatRows.map(() => 1 / repeatRows.length) });
+          k.expectedCost.push(balanced.cost);
+          k.brier.push(balanced.brier);
+          k.cost.push(flat.cost);
+          k.accuracy.push(flat.accuracy);
+          k.reviewRate.push(flat.reviewRate);
+          k.silentErrorRate.push(flat.silentErrorRate);
+          k.invalid.push(repeatRows.filter((r) => r.invalid || r.predicted === null).length);
+        }
+        entry.halves[half] = { rows: n, repeats: byRepeat.size };
+        for (const [name, values] of Object.entries(k)) entry.halves[half][name] = stats(values);
+      }
+    }
     const batches = new Map();
     for (const r of rows) batches.set(`${r.repeat}|${r.batchIndex}`, r);
     let tokens = 0;
@@ -282,8 +271,68 @@ export function renderReport({ meta, decisionRows, allRows, variants, halves, me
       ms += r.durationMs;
     }
     const all = allRows.filter((r) => r.variant === variant);
+    entry.promptTokensPerRow = rows.length ? tokens / rows.length : null;
+    entry.wallMsPerRow = rows.length ? ms / rows.length : null;
+    entry.truncatedRows = all.filter((r) => r.truncated).length;
+    entry.resourceLimitedRows = all.filter((r) => r.resourceLimited).length;
+    out.variants[variant] = entry;
+  }
+  return out;
+}
+
+function cell(s, digits = 3) {
+  if (s.min === s.max) return fmt(s.mean, digits);
+  return `${fmt(s.mean, digits)} (${fmt(s.min, digits)} to ${fmt(s.max, digits)})`;
+}
+
+export function renderReport({ meta, kpis, halves }) {
+  const lines = [
+    `# Categorization benchmark ${meta.runId}`,
+    "",
+    `Provider ${meta.provider}, model ${meta.model}. Halves: ${halves.join(", ")}. Runs: ${meta.args.runs}.`,
+    `KPIs at t = ${T}, lambda = ${LAMBDA}. Expected cost and Brier are category-balanced; the rest are unweighted. Values are the mean over repeats (range in brackets).`,
+    "",
+  ];
+  const mixed = Object.entries(kpis.variants).filter(([, v]) => v.configs.length > 1);
+  const warnings = [
+    ...meta.warnings,
+    ...mixed.map(
+      ([id, v]) => `${id} mixes configs across repeats: ${v.configs.map((c) => JSON.stringify(c)).join(", ")}`
+    ),
+  ];
+  if (warnings.length > 0) lines.push("## Warnings", "", ...warnings.map((w) => `- ${w}`), "");
+
+  lines.push(
+    "## KPIs",
+    "",
+    "| Variant | Half | Rows | Expected cost | Brier | Cost (unweighted) | Accuracy | Review rate | Silent error rate | Invalid |",
+    "|---|---|---|---|---|---|---|---|---|---|"
+  );
+  for (const [variant, v] of Object.entries(kpis.variants)) {
+    if (v.status !== "ok") {
+      lines.push(`| ${variant} | all | | ${v.status} | | | | | | |`);
+      continue;
+    }
+    for (const half of halves) {
+      const h = v.halves[half];
+      if (!h) continue;
+      lines.push(
+        `| ${variant} | ${half} | ${h.rows} | ${cell(h.expectedCost)} | ${cell(h.brier)} | ${cell(h.cost)} | ${cell(h.accuracy)} | ${cell(h.reviewRate)} | ${cell(h.silentErrorRate)} | ${cell(h.invalid, 1)} |`
+      );
+    }
+  }
+
+  lines.push(
+    "",
+    "## Cost of a call",
+    "",
+    "| Variant | Config | Prompt tokens per row | Wall time per row (ms) | Truncated rows | Resource-limited rows |",
+    "|---|---|---|---|---|---|"
+  );
+  for (const [variant, v] of Object.entries(kpis.variants)) {
+    const configs = v.configs.map((c) => `ctx ${c.numCtx}, batch ${c.batchSize}, k ${c.k}`).join("; ");
     lines.push(
-      `| ${variant} | ${rows.length ? fmt(tokens / rows.length, 1) : "n/a"} | ${rows.length ? fmt(ms / rows.length, 1) : "n/a"} | ${all.filter((r) => r.truncated).length} | ${all.filter((r) => r.resourceLimited).length} |`
+      `| ${variant} | ${configs || "n/a"} | ${v.promptTokensPerRow === null ? "n/a" : fmt(v.promptTokensPerRow, 1)} | ${v.wallMsPerRow === null ? "n/a" : fmt(v.wallMsPerRow, 1)} | ${v.truncatedRows} | ${v.resourceLimitedRows} |`
     );
   }
 

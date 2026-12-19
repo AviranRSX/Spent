@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { registerHooks } from "node:module";
+import Database from "better-sqlite3";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -40,6 +41,7 @@ registerHooks({
 
 let mode = "ok";
 let chatCalls = 0;
+let lastNumCtx = null;
 
 function firstCategory(prompt) {
   const block = prompt.split("Categories (use ONLY these names):\n")[1] ?? "";
@@ -48,6 +50,13 @@ function firstCategory(prompt) {
     if (m) return m[1];
   }
   return "Unknown";
+}
+
+// "offload-until-4096": the model spills until a call loads it at num_ctx 4096.
+function offloadedNow() {
+  if (mode === "offload") return true;
+  if (mode === "offload-until-4096") return lastNumCtx !== 4096;
+  return false;
 }
 
 const server = http.createServer((req, res) => {
@@ -59,7 +68,7 @@ const server = http.createServer((req, res) => {
       const size = 1000;
       res.end(
         JSON.stringify({
-          models: [{ name: MODEL, model: MODEL, size, size_vram: mode === "offload" ? 400 : size }],
+          models: [{ name: MODEL, model: MODEL, size, size_vram: offloadedNow() ? 400 : size }],
         })
       );
       return;
@@ -67,6 +76,7 @@ const server = http.createServer((req, res) => {
     if (req.method === "POST" && req.url === "/api/chat") {
       chatCalls += 1;
       const request = JSON.parse(body);
+      lastNumCtx = request.options.num_ctx;
       const prompt = request.messages.find((m) => m.role === "user").content;
       const section = prompt.split("\nTransactions:\n")[1]?.split("\n\nReturn ONLY")[0] ?? "";
       const count = section.split("\n").filter((l) => /^\d+: "/.test(l)).length;
@@ -198,7 +208,7 @@ test.after(() => {
   for (const dir of [srcDir, ...scratch]) rmSync(dir, { recursive: true, force: true });
 });
 
-function runCli(args) {
+function runCli(args, { db = SOURCE_DB } = {}) {
   const copyParent = tempDir("spent-eval-cli-copy-");
   return new Promise((resolve) => {
     execFile(
@@ -209,7 +219,7 @@ function runCli(args) {
         "--experimental-transform-types",
         CLI,
         "--db",
-        SOURCE_DB,
+        db,
         "--tmp-dir",
         copyParent,
         "--min-free-ram-mb",
@@ -260,10 +270,16 @@ test("cli writes a run folder", async () => {
   );
   assert.ok(rows.every((r) => r.variant === "V0" && r.repeat === 1 && r.seed === 1));
   assert.ok(rows.some((r) => r.correct), "fake answers make some rows correct");
+  assert.ok(rows.every((r) => JSON.stringify(r.config) === JSON.stringify({ numCtx: 8192, batchSize: 50, k: 0 })));
 
   const report = readFileSync(path.join(runDir, "report.md"), "utf8");
   assert.match(report, /Expected cost/);
   assert.match(report, /Brier/);
+  const reportJson = readJson(path.join(runDir, "report.json"));
+  assert.equal(reportJson.variants.V0.halves.tune.rows, 11);
+  assert.equal(reportJson.variants.V0.halves.test.rows, 9);
+  assert.ok(Number.isFinite(reportJson.variants.V0.halves.tune.expectedCost.mean));
+  assert.ok(Number.isFinite(reportJson.variants.V0.halves.test.brier.mean));
 
   const meta = readJson(path.join(runDir, "meta.json"));
   assert.equal(meta.model, MODEL);
@@ -297,13 +313,79 @@ test("baseline that never fits exits 2 with the verdict", async () => {
   assert.ok(meta.configChanges.length > 0, "back-off steps are logged");
 });
 
+test("samples from before the stepped-down model loaded do not count", async () => {
+  mode = "offload-until-4096";
+  lastNumCtx = null;
+  const out = tempDir("spent-eval-cli-out-");
+  const result = await runCli(["--variant", "V0", "--runs", "1", "--out", out]);
+  mode = "ok";
+  assert.equal(result.code, 0, result.stderr);
+  assertSourceUntouchedAndCopyGone(result);
+  const runDir = path.join(out, "runs", runDirs(out)[0]);
+  const meta = readJson(path.join(runDir, "meta.json"));
+  assert.equal(meta.configChanges.length, 1, JSON.stringify(meta.configChanges));
+  assert.deepEqual(meta.configChanges[0].to, { numCtx: 4096, batchSize: 50, k: 0 });
+  assert.equal(meta.variantStatus.V0, "ok");
+  const rows = readFileSync(path.join(runDir, "rows.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const final = rows.filter((r) => !r.superseded);
+  assert.ok(final.length > 0 && final.every((r) => r.config.numCtx === 4096 && !r.resourceLimited));
+});
+
+test("a crash-left WAL is recovered in the copy, never beside the source", async () => {
+  mode = "ok";
+  // A source with committed rows only in its -wal and no -shm: a crashed writer.
+  const crashDir = tempDir("spent-eval-cli-crash-");
+  const work = tempDir("spent-eval-cli-crash-work-");
+  copyFileSync(SOURCE_DB, path.join(work, "spent.db"));
+  const writer = new Database(path.join(work, "spent.db"));
+  writer.pragma("journal_mode = WAL");
+  writer.pragma("wal_autocheckpoint = 0");
+  writer
+    .prepare(
+      `INSERT INTO transactions
+         (workspace_id, account_number, date, processed_date, original_amount, original_currency,
+          charged_amount, description, memo, type, status, provider, sync_run_id, dedup_hash, kind,
+          category_id, category_source)
+       SELECT workspace_id, account_number, date, processed_date, original_amount, original_currency,
+          charged_amount, 'Synthetic WAL Row', memo, type, status, provider, sync_run_id,
+          'eval-cli-wal-hash', kind, category_id, category_source
+         FROM transactions WHERE description = 'Synthetic Market A' LIMIT 1`
+    )
+    .run();
+  copyFileSync(path.join(work, "spent.db"), path.join(crashDir, "spent.db"));
+  copyFileSync(path.join(work, "spent.db-wal"), path.join(crashDir, "spent.db-wal"));
+  writer.close();
+  const crashDb = path.join(crashDir, "spent.db");
+  const before = readdirSync(crashDir).map((f) => [f, createHash("sha256").update(readFileSync(path.join(crashDir, f))).digest("hex")]);
+  assert.deepEqual(before.map(([f]) => f), ["spent.db", "spent.db-wal"]);
+
+  const out = tempDir("spent-eval-cli-out-");
+  const result = await runCli(["--variant", "V0", "--runs", "1", "--out", out], { db: crashDb });
+  assert.equal(result.code, 0, result.stderr);
+  const after = readdirSync(crashDir).map((f) => [f, createHash("sha256").update(readFileSync(path.join(crashDir, f))).digest("hex")]);
+  assert.deepEqual(after, before, "no -shm appears and the source files are unchanged");
+  assert.deepEqual(readdirSync(result.copyParent), []);
+  const gold = readJson(path.join(out, "runs", runDirs(out)[0], "gold.json"));
+  assert.ok(gold.some((g) => g.description === "Synthetic WAL Row"), "the WAL's committed row reaches the gold set");
+});
+
+test("--k must be a non-negative integer", async () => {
+  const out = tempDir("spent-eval-cli-out-");
+  for (const k of ["-1", "2.5", "abc"]) {
+    const result = await runCli(["--variant", "V5", `--k=${k}`, "--out", out]);
+    assert.equal(result.code, 1, k);
+    assert.match(result.stderr, /--k must be a non-negative integer/);
+    assertSourceUntouchedAndCopyGone(result);
+  }
+});
+
 test("truncation stops the variant and exits non-zero", async () => {
   mode = "truncate";
   const before = chatCalls;
   const out = tempDir("spent-eval-cli-out-");
   const result = await runCli(["--variant", "V0", "--runs", "2", "--batch-size", "5", "--out", out]);
   mode = "ok";
-  assert.notEqual(result.code, 0);
+  assert.equal(result.code, 3, result.stderr);
   assertSourceUntouchedAndCopyGone(result);
   assert.equal(chatCalls - before, 1, "no call after the first truncated one");
   const runDir = path.join(out, "runs", runDirs(out)[0]);
@@ -360,4 +442,43 @@ test("V4 without conventions exits with a clear message", async () => {
   assert.equal(result.code, 1);
   assert.match(result.stderr, /V4 needs data\/eval\/conventions\.json/);
   assertSourceUntouchedAndCopyGone(result);
+});
+
+test("report flags a variant whose decision rows mix configs", async () => {
+  const { computeKpis, renderReport } = await import("./eval/cli-support.mjs");
+  const metrics = await import("../src/lib/categorization-eval/metrics.ts");
+  const row = (repeat, numCtx) => ({
+    rowId: repeat,
+    variant: "V0",
+    repeat,
+    half: "tune",
+    normalizedDescription: "synthetic",
+    gold: "Groceries",
+    predicted: "Groceries",
+    confidence: 6,
+    correct: true,
+    invalid: false,
+    batchIndex: 0,
+    truncated: false,
+    resourceLimited: false,
+    promptTokens: 100,
+    durationMs: 10,
+    config: { numCtx, batchSize: 50, k: 0 },
+  });
+  const rows = [row(1, 8192), row(2, 4096)];
+  const meta = {
+    runId: "synthetic",
+    provider: "ollama",
+    model: MODEL,
+    args: { runs: 2 },
+    warnings: [],
+    variantStatus: { V0: "ok" },
+    truncation: [],
+    notFeasible: [],
+    configChanges: [],
+  };
+  const kpis = computeKpis({ meta, decisionRows: rows, allRows: rows, variants: ["V0"], halves: ["tune"], metrics });
+  assert.equal(kpis.variants.V0.configs.length, 2);
+  assert.equal(kpis.variants.V0.halves.tune.repeats, 2);
+  assert.match(renderReport({ meta, kpis, halves: ["tune"] }), /V0 mixes configs across repeats/);
 });

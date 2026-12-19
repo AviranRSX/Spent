@@ -83,27 +83,39 @@ export function startSampler({
   let stopped = false;
   let running = false;
 
+  // `measuredAt` is when the measurement started; `at` when it finished. A
+  // caller that changed the model's configuration drops samples whose
+  // measurement started before the change.
+  async function measure() {
+    const measuredAt = new Date().toISOString();
+    const [gpu, offloaded] = await Promise.all([
+      hasGpu ? readGpu(command) : Promise.resolve(null),
+      readOffloaded(ollamaUrl, model),
+    ]);
+    return {
+      at: new Date().toISOString(),
+      measuredAt,
+      vramUsedMb: gpu ? gpu.usedMb : null,
+      vramTotalMb: gpu ? gpu.totalMb : null,
+      freeRamMb: Math.round(os.freemem() / (1024 * 1024)),
+      offloaded,
+    };
+  }
+
+  function deliver(sample) {
+    try {
+      onSample(sample);
+    } catch (error) {
+      console.error("resource sampler: onSample threw", error);
+    }
+  }
+
   async function tick() {
     if (stopped || running) return;
     running = true;
     try {
-      const [gpu, offloaded] = await Promise.all([
-        hasGpu ? readGpu(command) : Promise.resolve(null),
-        readOffloaded(ollamaUrl, model),
-      ]);
-      if (stopped) return;
-      const sample = {
-        at: new Date().toISOString(),
-        vramUsedMb: gpu ? gpu.usedMb : null,
-        vramTotalMb: gpu ? gpu.totalMb : null,
-        freeRamMb: Math.round(os.freemem() / (1024 * 1024)),
-        offloaded,
-      };
-      try {
-        onSample(sample);
-      } catch (error) {
-        console.error("resource sampler: onSample threw", error);
-      }
+      const sample = await measure();
+      if (!stopped) deliver(sample);
     } finally {
       running = false;
     }
@@ -116,6 +128,12 @@ export function startSampler({
 
   return {
     hasGpu,
+    /** Takes one sample now, outside the interval, and delivers it like the others. */
+    async sampleNow() {
+      const sample = await measure();
+      if (!stopped) deliver(sample);
+      return sample;
+    },
     stop() {
       stopped = true;
       clearTimeout(first);

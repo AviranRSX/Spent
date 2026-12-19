@@ -12,6 +12,7 @@
 // rows are kept in rows.jsonl flagged `superseded`, and the whole (variant,
 // seed) runs again with the stepped-down config.
 import fs from "node:fs";
+import os from "node:os";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,6 +24,7 @@ import {
   outIsSafe,
   parseCliArgs,
   readJsonIfExists,
+  computeKpis,
   renderReport,
   UsageError,
 } from "./eval/cli-support.mjs";
@@ -61,6 +63,7 @@ const EXIT_TRUNCATED = 3;
 let tmpCopy = null;
 let sampler = null;
 
+// Idempotent and synchronous, so it can also run from the "exit" event.
 function cleanup() {
   sampler?.stop();
   sampler = null;
@@ -76,10 +79,16 @@ function cleanup() {
   }
 }
 
-process.on("SIGINT", () => {
-  cleanup();
-  process.exit(130);
-});
+// The temp copy holds real data in plaintext: remove it on every way out.
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) {
+  const number = os.constants.signals[signal];
+  if (number === undefined) continue;
+  process.on(signal, () => {
+    cleanup();
+    process.exit(128 + number);
+  });
+}
+process.on("exit", cleanup);
 
 const fromSrc = (rel) => pathToFileURL(path.join(SRC_ROOT, rel)).href;
 
@@ -294,7 +303,7 @@ async function main() {
   // ---------- resource sampler and guard ----------
   const limits = { vramFraction: args.limits.vramFraction, minFreeRamMb: args.limits.minFreeRamMb };
   const guardActive = ai.id === "ollama";
-  const pendingBreaches = new Set();
+  let samplesSinceCheck = [];
   let latestSample = null;
   let firstSample;
   const firstSampleSeen = new Promise((resolve) => (firstSample = resolve));
@@ -305,7 +314,7 @@ async function main() {
     onSample: (sample) => {
       latestSample = sample;
       appendJsonl("resources.jsonl", sample);
-      for (const code of m.breaches(sample, limits)) pendingBreaches.add(code);
+      samplesSinceCheck.push(sample);
       firstSample(sample);
     },
   });
@@ -319,15 +328,22 @@ async function main() {
   ]);
   clearTimeout(idleTimer);
 
-  // Breaches of every sample since the last check plus the latest one. Once
-  // tripped it stays tripped, and the attempt's remaining calls are skipped.
+  // Breaches of the samples since the last check plus the latest one, counting
+  // only samples whose measurement started after this attempt's first call
+  // returned (the model is loaded with this config; spec section 8). Older
+  // samples describe the previous config. Once tripped the guard stays
+  // tripped, and the attempt's remaining calls are skipped.
   function makeGuard(state) {
     return {
       check() {
         if (!guardActive) return [];
-        const codes = new Set(pendingBreaches);
-        pendingBreaches.clear();
-        if (latestSample) for (const c of m.breaches(latestSample, limits)) codes.add(c);
+        const candidates = [...samplesSinceCheck, ...(latestSample ? [latestSample] : [])];
+        samplesSinceCheck = [];
+        const codes = new Set();
+        for (const sample of candidates) {
+          if (state.loadedAt === null || sample.measuredAt < state.loadedAt) continue;
+          for (const c of m.breaches(sample, limits)) codes.add(c);
+        }
         if (codes.size > 0 && !state.tripped) {
           state.tripped = [...codes];
           state.stop ??= "skipped after a resource breach";
@@ -341,18 +357,25 @@ async function main() {
     return {
       async categorize(transactions, categories, options) {
         if (state.stop) throw new Error(state.stop);
-        return ai.provider.categorize(transactions, categories, {
-          ...options,
-          onUsage: (usage) => {
-            options?.onUsage?.(usage);
-            if (usage.promptTokens == null) return;
-            state.maxPromptTokens = Math.max(state.maxPromptTokens, usage.promptTokens);
-            if (usage.promptTokens >= numCtx) {
-              state.truncated = true;
-              state.stop ??= "skipped after a truncated prompt";
-            }
-          },
-        });
+        const firstLoad = state.loadedAt === null;
+        try {
+          return await ai.provider.categorize(transactions, categories, {
+            ...options,
+            onUsage: (usage) => {
+              options?.onUsage?.(usage);
+              state.loadedAt ??= new Date().toISOString();
+              if (usage.promptTokens == null) return;
+              state.maxPromptTokens = Math.max(state.maxPromptTokens, usage.promptTokens);
+              if (usage.promptTokens >= numCtx) {
+                state.truncated = true;
+                state.stop ??= "skipped after a truncated prompt";
+              }
+            },
+          });
+        } finally {
+          // Measure placement right after the model loaded with this config.
+          if (guardActive && firstLoad && state.loadedAt !== null) await sampler?.sampleNow();
+        }
       },
     };
   }
@@ -370,8 +393,8 @@ async function main() {
     meta.variantStatus[id] = "ok";
     seeds: for (let seed = 1; seed <= args.runs; seed++) {
       for (let attempt = 1; ; attempt++) {
-        const state = { stop: null, tripped: null, truncated: false, maxPromptTokens: 0 };
-        pendingBreaches.clear();
+        const state = { stop: null, tripped: null, truncated: false, maxPromptTokens: 0, loadedAt: null };
+        samplesSinceCheck = [];
         const current = { ...variant, examples: variant.examples && config.k > 0 ? { k: config.k } : null };
         const results = await m.runVariant({
           provider: wrapProvider(state, config.numCtx),
@@ -398,9 +421,10 @@ async function main() {
         maxPromptTokens = Math.max(maxPromptTokens, state.maxPromptTokens);
         const final = !state.truncated && !state.tripped;
         for (const r of results) {
-          appendJsonl("rows.jsonl", { ...r, attempt, superseded: !final });
-          allRows.push(r);
-          if (final) decisionRows.push(r);
+          const row = { ...r, config };
+          appendJsonl("rows.jsonl", { ...row, attempt, superseded: !final });
+          allRows.push(row);
+          if (final) decisionRows.push(row);
         }
         if (state.truncated) {
           meta.variantStatus[id] = `truncated at num_ctx ${config.numCtx}`;
@@ -430,10 +454,9 @@ async function main() {
   sampler = null;
   meta.finishedAt = new Date().toISOString();
   writeMeta();
-  fs.writeFileSync(
-    file("report.md"),
-    renderReport({ meta, decisionRows, allRows, variants: args.variants, halves: args.halves, metrics: m })
-  );
+  const kpis = computeKpis({ meta, decisionRows, allRows, variants: args.variants, halves: args.halves, metrics: m });
+  fs.writeFileSync(file("report.json"), `${JSON.stringify(kpis, null, 2)}\n`);
+  fs.writeFileSync(file("report.md"), renderReport({ meta, kpis, halves: args.halves }));
 
   if (exitCode === EXIT_BASELINE_NOT_FEASIBLE) console.error(BASELINE_NOT_FEASIBLE);
   if (exitCode === EXIT_TRUNCATED) {

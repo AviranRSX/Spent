@@ -99,7 +99,11 @@ test("a category with two rows is pulled to the global threshold at m = 20", () 
   const shrunk = ct.fitClassPolicy(rows, ones(rows), { ...OPTS, m: 20 });
   assert.equal(shrunk.global, 3);
   assert.ok(raw.byClass.C < 3, "raw fit accepts the two correct rows");
-  assert.equal(shrunk.byClass.C, shrunk.global);
+  // Same decisions as global at every level that has rows (3, 5, 7). Level 4
+  // has no rows anywhere: its banded prior says review, so t_C may be 4.
+  for (const k of [3, 5, 7]) {
+    assert.equal(k <= shrunk.byClass.C, k <= shrunk.global, `level ${k}`);
+  }
   for (const r of small) assert.equal(ct.policyReviews(r, shrunk), true);
 });
 
@@ -240,5 +244,33 @@ test("cells count gold rows: three repeats give the same thresholds as one", () 
     const b = ct.fitClassPolicy(thrice, ones(thrice), { ...OPTS, m });
     assert.deepEqual(b.byClass, a.byClass, `m = ${m}`);
     assert.equal(b.global, a.global);
+  }
+});
+
+test("a category with no rows at low levels still reviews them like the global threshold", () => {
+  const big = [
+    ...cell("G", 2, 30, 15),
+    ...cell("G", 3, 30, 12),
+    ...cell("G", 5, 40),
+    ...cell("G", 7, 30),
+  ];
+  const small = cell("S", 7, 5);
+  const rows = [...big, ...small];
+  for (const m of [0, 2, 5, 20]) {
+    const p = ct.fitClassPolicy(rows, ones(rows), { ...OPTS, m });
+    assert.equal(p.global, 3);
+    // Pooled error at levels 2 and 3 is above r / lambda = 0.1, so S reviews them.
+    assert.ok(p.byClass.S >= 3, `m = ${m}: S got ${p.byClass.S}`);
+    assert.equal(ct.policyReviews(row({ predicted: "S", confidence: 2 }), p), true);
+    assert.equal(ct.policyReviews(row({ predicted: "S", confidence: 7 }), p), false);
+  }
+});
+
+test("a category with rows at every level is unchanged by the unseen-level tie-break", () => {
+  const rows = [];
+  for (const k of [1, 2, 3]) rows.push(...cell("F", k, 20, 10));
+  for (const k of [4, 5, 6, 7]) rows.push(...cell("F", k, 20));
+  for (const m of [0, 5]) {
+    assert.equal(ct.fitClassPolicy(rows, ones(rows), { ...OPTS, m }).byClass.F, 3, `m = ${m}`);
   }
 });

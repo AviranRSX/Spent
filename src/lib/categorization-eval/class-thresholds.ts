@@ -133,18 +133,27 @@ export function fitClassPolicy(
   });
   const pBar = (k: number) => pooled[k - 1];
 
+  // Levels a category has no rows at add nothing to the spec's cost, so
+  // thresholds that differ only there tie. Ties are broken by the prior
+  // expected cost of those unseen levels (r if reviewed, lambda * pBar if
+  // accepted), then by the lower t, so a category with no low-confidence rows
+  // still reviews the levels the pooled rate says to review.
   for (const [c, { n, e }] of cells) {
     let bestT = 0;
     let bestCost = Infinity;
+    let bestUnseen = Infinity;
     for (const t of THRESHOLDS) {
       let cost = 0;
+      let unseen = 0;
       for (const k of LEVELS) {
-        if (n[k] === 0) continue;
-        if (k <= t) cost += n[k] * r;
+        if (n[k] === 0) unseen += k <= t ? r : lambda * pBar(k);
+        else if (k <= t) cost += n[k] * r;
         else cost += n[k] * lambda * ((e[k] + m * pBar(k)) / (n[k] + m));
       }
-      if (cost < bestCost - TOLERANCE) {
+      const tiedCost = Math.abs(cost - bestCost) <= TOLERANCE;
+      if (cost < bestCost - TOLERANCE || (tiedCost && unseen < bestUnseen - TOLERANCE)) {
         bestCost = cost;
+        bestUnseen = unseen;
         bestT = t;
       }
     }

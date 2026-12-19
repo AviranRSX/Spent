@@ -166,7 +166,8 @@ export function bestThreshold(sweep: Array<{ t: number; cost: number }>): number
   return best.t;
 }
 
-function mulberry32(seed: number): () => number {
+/** Seeded PRNG returning floats in [0, 1). Shared by the bootstrap and the benchmark shuffle. */
+export function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;

@@ -190,6 +190,37 @@ function seed() {
   for (let i = 0; i < 4; i++) cardIds.push(add(`Synthetic Card Shop ${i}`, -20 - i, "Groceries", "max_bill"));
   cardIds.push(add("Synthetic Card Late", -25, "Restaurants", "max_bill", "2026-12-10"));
 
+  // Two confirmed trips for eval:exclusions. Trip A: two foreign rows during
+  // it, one unsampled foreign member, and one domestic row the trip misses.
+  // Trip B: one foreign member that must never reach trip A's list.
+  const insertTrip = db.prepare(
+    `INSERT INTO trips (workspace_id, name, currency, start_date, end_date, status)
+     VALUES (?, ?, ?, ?, ?, 'confirmed')`
+  );
+  const insertTripTxn = db.prepare(
+    `INSERT INTO transactions
+       (workspace_id, account_number, date, processed_date, original_amount,
+        original_currency, charged_amount, description, memo, type, status,
+        provider, sync_run_id, dedup_hash, kind, category_id, category_source)
+     VALUES (?, '0000', ?, ?, ?, ?, ?, ?, NULL, 'normal', 'completed', 'max_bill', ?, ?, 'expense', ?, 'user')`
+  );
+  const tripTxn = (description, currency, day) => {
+    n += 1;
+    return Number(
+      insertTripTxn.run(ws, day, day, -30, currency, -30, description, syncRun, `eval-cli-hash-${n}`, cats.Restaurants)
+        .lastInsertRowid
+    );
+  };
+  tripFixture.tripA = Number(insertTrip.run(ws, "Synthetic Trip A", "EUR", "2026-10-03", "2026-10-08").lastInsertRowid);
+  tripFixture.tripB = Number(insertTrip.run(ws, "Synthetic Trip B", "USD", "2026-11-03", "2026-11-08").lastInsertRowid);
+  tripFixture.foreign = [
+    tripTxn("Synthetic Abroad Cafe", "EUR", "2026-10-04"),
+    tripTxn("Synthetic Abroad Museum", "EUR", "2026-10-06"),
+  ];
+  tripFixture.unsampledMember = tripTxn("Synthetic Abroad Kiosk", "EUR", "2026-10-07");
+  tripFixture.domestic = tripTxn("Synthetic Home Charge", "ILS", "2026-10-05");
+  tripFixture.otherTrip = tripTxn("Synthetic Far Diner", "USD", "2026-11-04");
+
   setGlobalSetting("ai_provider", "ollama");
   setGlobalSetting("ai_ollama_url", ollamaUrl);
   setGlobalSetting("ai_ollama_model", MODEL);
@@ -198,6 +229,7 @@ function seed() {
 
 const bankIds = [];
 const cardIds = [];
+const tripFixture = {};
 const GOLD_COUNT = seed();
 globalThis._db.close();
 globalThis._db = undefined;
@@ -522,6 +554,76 @@ test("--gold v2 merges bank rows and the card sample minus both exclusion lists"
   assert.equal(v1.code, 0, v1.stderr);
   const v1Dir = path.join(out, "runs", runDirs(out).find((d) => !runDir.endsWith(d)));
   assert.ok(readJson(path.join(v1Dir, "gold.json")).every((g) => g.source === "bank"));
+});
+
+const EXCLUSIONS_CLI = path.join(repoRoot, "scripts", "eval-card-exclusions.mjs");
+
+function runExclusionsCli(args, { copyParent = tempDir("spent-eval-cli-copy-") } = {}) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [
+        "--conditions",
+        "react-server",
+        "--experimental-transform-types",
+        EXCLUSIONS_CLI,
+        "--db",
+        SOURCE_DB,
+        "--tmp-dir",
+        copyParent,
+        ...args,
+      ],
+      { cwd: repoRoot, env: { ...process.env, SPENT_DATA_DIR: srcDir }, timeout: 120_000 },
+      (error, stdout, stderr) =>
+        resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr, copyParent })
+    );
+  });
+}
+
+test("eval:exclusions writes members of the given trip plus added ids", async () => {
+  const out = tempDir("spent-eval-cli-out-");
+  const { foreign, domestic, otherTrip, unsampledMember, tripA } = tripFixture;
+  const sampled = [...foreign, domestic, otherTrip, cardIds[0]];
+  mkdirSync(path.join(out, "card-gold"), { recursive: true });
+  writeFileSync(
+    path.join(out, "card-gold", "sample.json"),
+    JSON.stringify({ rows: Object.fromEntries(sampled.map((id) => [id, { weight: 2, stratum: "s" }])) })
+  );
+
+  const result = await runExclusionsCli(["--trip", String(tripA), "--add", String(domestic), "--out", out]);
+  assert.equal(result.code, 0, result.stderr);
+  assertSourceUntouchedAndCopyGone(result);
+  const written = readJson(path.join(out, "card-gold", "exclusions.json"));
+  assert.deepEqual(written, {
+    ids: [...foreign, domestic].sort((a, b) => a - b),
+    tripId: tripA,
+    added: [domestic],
+  });
+  assert.ok(!written.ids.includes(otherTrip), "a row of another trip never enters the list");
+  assert.ok(!written.ids.includes(unsampledMember), "only sampled members are listed");
+  const printed = `${result.stdout}\n${result.stderr}`;
+  assert.doesNotMatch(printed, /Synthetic/, "never prints a trip name or a description");
+  assert.match(result.stdout, /\b3\b/);
+});
+
+test("eval:exclusions refuses an unknown trip and a missing --trip", async () => {
+  const out = tempDir("spent-eval-cli-out-");
+  mkdirSync(path.join(out, "card-gold"), { recursive: true });
+  writeFileSync(path.join(out, "card-gold", "sample.json"), JSON.stringify({ rows: {} }));
+
+  const unknown = await runExclusionsCli(["--trip", "9999", "--out", out]);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /trip 9999/i);
+  assert.equal(existsSync(path.join(out, "card-gold", "exclusions.json")), false);
+  assertSourceUntouchedAndCopyGone(unknown);
+
+  const missing = await runExclusionsCli(["--out", out]);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /--trip/);
+
+  const badAdd = await runExclusionsCli(["--trip", String(tripFixture.tripA), "--add", "x", "--out", out]);
+  assert.equal(badAdd.code, 1);
+  assert.match(badAdd.stderr, /--add/);
 });
 
 test("--gold v2 without the card sample is a usage error naming the file", async () => {

@@ -35,6 +35,20 @@ function nonNegativeInt(name, value) {
   return n;
 }
 
+/**
+ * The data paths every eval script shares: `--out` (default
+ * `<SPENT_DATA_DIR or ./data>/eval`), `--db` (default `<data dir>/spent.db`)
+ * and `--tmp-dir` (default the OS temp dir), resolved to absolute paths.
+ */
+export function resolveDataPaths(values, env = process.env) {
+  const dataDir = env.SPENT_DATA_DIR ? path.resolve(env.SPENT_DATA_DIR) : path.resolve("data");
+  return {
+    out: path.resolve(values.out ?? path.join(dataDir, "eval")),
+    db: path.resolve(values.db ?? path.join(dataDir, "spent.db")),
+    tmpDir: path.resolve(values["tmp-dir"] ?? os.tmpdir()),
+  };
+}
+
 export function parseCliArgs(argv, env = process.env) {
   let parsed;
   try {
@@ -70,8 +84,7 @@ export function parseCliArgs(argv, env = process.env) {
     throw new UsageError(error.message);
   }
   const v = { ...DEFAULTS, ...parsed.values };
-  const dataDir = env.SPENT_DATA_DIR ? path.resolve(env.SPENT_DATA_DIR) : path.resolve("data");
-  const out = path.resolve(v.out ?? path.join(dataDir, "eval"));
+  const { out, db, tmpDir } = resolveDataPaths(v, env);
   const halves = v.halves.split(",").map((h) => h.trim());
   if (halves.length === 0 || halves.some((h) => h !== "tune" && h !== "test")) {
     throw new UsageError("--halves must be tune, test or tune,test");
@@ -106,8 +119,8 @@ export function parseCliArgs(argv, env = process.env) {
     cardSampleFile: path.join(out, "card-gold", "sample.json"),
     cardExcludeFile: path.join(out, "card-gold", "exclusions.json"),
     conventionsFile: path.resolve(v["conventions-file"] ?? path.join(out, "conventions.json")),
-    db: path.resolve(v.db ?? path.join(dataDir, "spent.db")),
-    tmpDir: path.resolve(v["tmp-dir"] ?? os.tmpdir()),
+    db,
+    tmpDir,
     limits: { vramFraction, minFreeRamMb },
     resplit: Boolean(v.resplit),
   };

@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start -H 127.0.0.1 -p 41234",
     "lint": "eslint",
+    "test:eval": "node --conditions react-server --experimental-transform-types --test scripts/test-categorization-eval-*.mjs",
     "test:phone-sync": "node --conditions react-server --experimental-transform-types --test scripts/test-phone-sync-*.mjs",
     "test:imports": "node --test scripts/test-import-parsers.mjs scripts/test-import-templates.mjs scripts/test-import-detection.mjs && npm run test:import-orchestration",
     "test:import-orchestration": "node --conditions react-server --experimental-transform-types --test scripts/test-import-preview-orchestration.mjs scripts/test-import-refund-repair.mjs scripts/test-import-partial-identifiers.mjs scripts/test-import-memo-backfill.mjs",

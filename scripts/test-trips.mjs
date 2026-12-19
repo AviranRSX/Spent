@@ -624,3 +624,46 @@ test("trip category picker groups leaves under parents and never offers a parent
     ]
   );
 });
+
+const { buildTripVersionIndex, everydayCategoryId, mappedCategoryId } = await import(
+  "../src/lib/trips/trip-versions.ts"
+);
+
+// Synthetic ids: 10 everyday leaf with version 20, 11 unrelated leaf.
+const tripVersionIndex = () =>
+  buildTripVersionIndex([
+    { id: 10, tripVersionOf: null },
+    { id: 11, tripVersionOf: null },
+    { id: 20, tripVersionOf: 10 },
+  ]);
+
+test("mappedCategoryId moves members to the trip version and non-members back", () => {
+  const index = tripVersionIndex();
+  assert.equal(mappedCategoryId(10, true, index), 20);
+  assert.equal(mappedCategoryId(20, false, index), 10);
+  assert.equal(mappedCategoryId(20, true, index), 20);
+  assert.equal(mappedCategoryId(10, false, index), 10);
+  assert.equal(mappedCategoryId(11, true, index), 11);
+  assert.equal(mappedCategoryId(11, false, index), 11);
+});
+
+test("everydayCategoryId maps a trip version to its everyday leaf only", () => {
+  const index = tripVersionIndex();
+  assert.equal(everydayCategoryId(20, index), 10);
+  assert.equal(everydayCategoryId(10, index), 10);
+  assert.equal(everydayCategoryId(11, index), 11);
+  assert.equal(everydayCategoryId(999, index), 999);
+});
+
+test("buildTripVersionIndex keeps the first of two versions of one everyday leaf", () => {
+  const index = buildTripVersionIndex([
+    { id: 10, tripVersionOf: null },
+    { id: 21, tripVersionOf: 10 },
+    { id: 20, tripVersionOf: 10 },
+  ]);
+  assert.deepEqual([...index.everydayToVersion], [[10, 21]]);
+  assert.deepEqual([...index.versionOf], [[21, 10]]);
+  assert.equal(mappedCategoryId(10, true, index), 21);
+  assert.equal(mappedCategoryId(20, false, index), 20);
+  assert.equal(everydayCategoryId(20, index), 20);
+});

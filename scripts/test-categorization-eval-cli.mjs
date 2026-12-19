@@ -191,7 +191,8 @@ function seed() {
   cardIds.push(add("Synthetic Card Late", -25, "Restaurants", "max_bill", "2026-12-10"));
 
   // Two confirmed trips for eval:exclusions. Trip A: two foreign rows during
-  // it, one unsampled foreign member, and one domestic row the trip misses.
+  // it, one foreign member the test leaves out of the sample, and one domestic
+  // row the trip misses.
   // Trip B: one foreign member that must never reach trip A's list.
   const insertTrip = db.prepare(
     `INSERT INTO trips (workspace_id, name, currency, start_date, end_date, status)
@@ -595,15 +596,18 @@ test("eval:exclusions writes members of the given trip plus added ids", async ()
   assertSourceUntouchedAndCopyGone(result);
   const written = readJson(path.join(out, "card-gold", "exclusions.json"));
   assert.deepEqual(written, {
-    ids: [...foreign, domestic].sort((a, b) => a - b),
+    ids: [...foreign, unsampledMember, domestic].sort((a, b) => a - b),
     tripId: tripA,
     added: [domestic],
+    sampledMembers: 2,
   });
   assert.ok(!written.ids.includes(otherTrip), "a row of another trip never enters the list");
-  assert.ok(!written.ids.includes(unsampledMember), "only sampled members are listed");
+  assert.ok(written.ids.includes(unsampledMember), "members outside the sample are listed too");
   const printed = `${result.stdout}\n${result.stderr}`;
   assert.doesNotMatch(printed, /Synthetic/, "never prints a trip name or a description");
-  assert.match(result.stdout, /\b3\b/);
+  assert.match(result.stdout, /Members of trip \d+: 3\b/);
+  assert.match(result.stdout, /Sampled members of trip \d+: 2\b/);
+  assert.match(result.stdout, /Excluded ids written: 4\b/);
 });
 
 test("eval:exclusions refuses an unknown trip and a missing --trip", async () => {

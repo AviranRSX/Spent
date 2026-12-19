@@ -1,9 +1,12 @@
 // `npm run eval:exclusions -- --trip <tripId> [--add <rowId> ...] [--workspace Personal]
 //   [--out <dir>] [--db <file>] [--tmp-dir <dir>]`:
-// writes <out>/card-gold/exclusions.json, `{ ids, tripId, added }`: every
-// sampled card row (card-gold/sample.json) that is a member of the confirmed
-// trip, for any membership reason, plus every --add id. The trip is chosen by
-// id only. Prints counts only: never a trip name, a description or an amount.
+// writes <out>/card-gold/exclusions.json, `{ ids, tripId, added, sampledMembers }`:
+// every transaction in the workspace that is a member of the confirmed trip,
+// for any membership reason, plus every --add id. The list covers all of the
+// trip's rows, not only the sampled ones, because the replay stream drops them
+// too; `sampledMembers` counts the members found in card-gold/sample.json.
+// The trip is chosen by id only. Prints counts only: never a trip name, a
+// description or an amount.
 //
 // The source database is never written: it is copied into a temp dir first
 // and SPENT_DATA_DIR points at the copy before any src/server module loads.
@@ -112,6 +115,10 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) {
 }
 process.on("exit", cleanup);
 
+// Keeps each IN (...) list of getTransactionTripInfo well under SQLite's
+// bound-parameter limit.
+const MEMBERSHIP_CHUNK = 500;
+
 const fromSrc = (rel) => pathToFileURL(path.join(SRC_ROOT, rel)).href;
 
 async function main() {
@@ -160,17 +167,31 @@ async function main() {
     }
   }
 
-  const info = trips.getTransactionTripInfo(workspace.id, sample.ids);
-  const members = sample.ids.filter((id) => info[id]?.kind === "member" && info[id].tripId === args.tripId);
+  // Membership is resolved per row, so chunking the ids does not change it.
+  const allIds = db
+    .getDb()
+    .prepare("SELECT id FROM transactions WHERE workspace_id = ? ORDER BY id")
+    .all(workspace.id)
+    .map((r) => r.id);
+  const members = new Set();
+  for (let i = 0; i < allIds.length; i += MEMBERSHIP_CHUNK) {
+    const chunk = allIds.slice(i, i + MEMBERSHIP_CHUNK);
+    const info = trips.getTransactionTripInfo(workspace.id, chunk);
+    for (const id of chunk) {
+      if (info[id]?.kind === "member" && info[id].tripId === args.tripId) members.add(id);
+    }
+  }
+  const sampledMembers = sample.ids.filter((id) => members.has(id)).length;
   const ids = [...new Set([...members, ...args.added])].sort((a, b) => a - b);
-  const addedNotMember = args.added.filter((id) => !members.includes(id)).length;
+  const addedNotMember = args.added.filter((id) => !members.has(id)).length;
 
   const target = path.join(args.out, "card-gold", "exclusions.json");
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, `${JSON.stringify({ ids, tripId: args.tripId, added: args.added }, null, 2)}\n`);
+  fs.writeFileSync(target, `${JSON.stringify({ ids, tripId: args.tripId, added: args.added, sampledMembers }, null, 2)}\n`);
 
   console.log(`Sampled card rows: ${sample.ids.length}`);
-  console.log(`Sampled members of trip ${args.tripId}: ${members.length}`);
+  console.log(`Members of trip ${args.tripId}: ${members.size}`);
+  console.log(`Sampled members of trip ${args.tripId}: ${sampledMembers}`);
   console.log(`Added by hand: ${args.added.length} (${addedNotMember} not already members)`);
   console.log(`Excluded ids written: ${ids.length}`);
   console.log(`Written to ${target}`);

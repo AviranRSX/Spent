@@ -42,9 +42,11 @@ export function brierP(c: number): number {
   return (c - 0.5) / 7;
 }
 
-// Invalid answers count as wrong with confidence 1.
-const effConfidence = (r: RowResult) => (r.invalid ? 1 : r.confidence);
-const effCorrect = (r: RowResult) => (r.invalid ? false : r.correct);
+// Invalid answers count as wrong with confidence 1. A missing prediction is
+// invalid even if the flag was not set.
+const isInvalid = (r: RowResult) => r.invalid || r.predicted === null;
+const effConfidence = (r: RowResult) => (isInvalid(r) ? 1 : r.confidence);
+const effCorrect = (r: RowResult) => (isInvalid(r) ? false : r.correct);
 
 export function rowCost(row: RowResult, t: number, lambda: number): number {
   if (effConfidence(row) <= t) return 1;
@@ -59,6 +61,7 @@ function checkWeights(rows: unknown[], weights: number[]) {
   }
 }
 
+// NaN for empty input or zero total weight (0 / 0).
 function weightedRate(
   rows: RowResult[],
   weights: number[],
@@ -124,7 +127,7 @@ export function summarize(
     ),
     auroc: auroc(rows),
     reliability,
-    invalidRate: weightedRate(rows, weights, (r) => (r.invalid ? 1 : 0)),
+    invalidRate: weightedRate(rows, weights, (r) => (isInvalid(r) ? 1 : 0)),
   };
 }
 
@@ -145,11 +148,20 @@ export function sweepThreshold(
   });
 }
 
-/** Lowest cost; ties go to the lower t. */
+const COST_TOLERANCE = 1e-9;
+
+/**
+ * Lowest cost; ties go to the lower t. Costs are float sums, so costs within
+ * COST_TOLERANCE count as tied.
+ */
 export function bestThreshold(sweep: Array<{ t: number; cost: number }>): number {
+  if (sweep.length === 0) throw new Error("bestThreshold needs a non-empty sweep");
   let best = sweep[0];
   for (const s of sweep) {
-    if (s.cost < best.cost || (s.cost === best.cost && s.t < best.t)) best = s;
+    const diff = s.cost - best.cost;
+    if (diff < -COST_TOLERANCE || (Math.abs(diff) <= COST_TOLERANCE && s.t < best.t)) {
+      best = s;
+    }
   }
   return best.t;
 }
@@ -165,6 +177,11 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+/**
+ * Weighted mean of a - b with a percentile bootstrap interval: rows are
+ * resampled with replacement (seeded mulberry32), and the 95% bounds are the
+ * sorted resample means at index floor(q * (iterations - 1)) for q = 0.025, 0.975.
+ */
 export function pairedBootstrap(
   a: number[],
   b: number[],

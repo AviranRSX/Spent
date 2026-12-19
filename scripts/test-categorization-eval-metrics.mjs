@@ -209,3 +209,53 @@ test("mcnemarExact", () => {
   near(m.mcnemarExact([true, false], [false, true]).pValue, 1);
   assert.throws(() => m.mcnemarExact([true], []));
 });
+
+test("bestThreshold treats costs equal up to float summation as tied", () => {
+  // 1 wrong at c=6, 3 correct at c=7, 9 correct at c=6, equal weights 1/13.
+  // cost(1..6) are all 10/13 in exact arithmetic, so the lowest t wins.
+  const n = 13;
+  const rows = [
+    row({ confidence: 6, correct: false }),
+    ...Array.from({ length: 3 }, () => row({ confidence: 7, correct: true })),
+    ...Array.from({ length: 9 }, () => row({ confidence: 6, correct: true })),
+  ];
+  const sweep = m.sweepThreshold(rows, rows.map(() => 1 / n), 10);
+  for (let t = 0; t < 6; t++) near(sweep[t].cost, 10 / 13);
+  assert.equal(m.bestThreshold(sweep), 1);
+});
+
+test("bestThreshold rejects an empty sweep", () => {
+  assert.throws(() => m.bestThreshold([]), {
+    name: "Error",
+    message: /empty/,
+  });
+});
+
+test("a missing answer counts as invalid even when the invalid flag is false", () => {
+  const missing = row({ predicted: null, confidence: 7, correct: true, invalid: false });
+  assert.equal(m.rowCost(missing, 4, 10), 1);
+  const rows = [missing, row({ confidence: 7, correct: true })];
+  const s = m.summarize(rows, { t: 4, lambda: 10, weights: [1, 1] });
+  near(s.invalidRate, 0.5);
+  near(s.accuracy, 0.5);
+  near(s.reviewRate, 0.5);
+  near(s.silentErrorRate, 0);
+  near(s.cost, 0.5);
+  assert.equal(s.reliability[0].n, 1);
+  assert.equal(s.reliability[0].accuracy, 0);
+  near(s.auroc, 1);
+  near(s.accuracyByDescription, 0.5);
+});
+
+test("an invalid row counts as c = 1 and wrong in brier, auroc and reliability", () => {
+  const invalid = row({ confidence: 7, correct: true, invalid: true });
+  const rows = [invalid, row({ confidence: 2, correct: true })];
+  const s = m.summarize(rows, { t: 4, lambda: 10, weights: [1, 1] });
+  // Invalid: p(1) = 1/14 against 0. Valid: p(2) = 3/14 against 1.
+  near(s.brier, ((1 / 14) ** 2 + (1 - 3 / 14) ** 2) / 2);
+  // The only correct row (c=2) outranks the invalid row (c=1).
+  near(s.auroc, 1);
+  assert.equal(s.reliability[0].n, 1);
+  assert.equal(s.reliability[0].accuracy, 0);
+  assert.equal(s.reliability[6].n, 0);
+});

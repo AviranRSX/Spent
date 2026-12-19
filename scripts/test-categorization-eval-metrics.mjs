@@ -78,6 +78,19 @@ test("balancedWeights gives each group equal mass", () => {
   assert.deepEqual(m.balancedWeights([]), []);
 });
 
+test("balancedWeights groups by the scored gold label when present", () => {
+  // Two trip-version rows score as Restaurants: 5 rows, not rare.
+  const rows = [
+    ...["Restaurants", "Restaurants", "Restaurants"].map((gold) => ({ gold, goldScored: gold })),
+    { gold: "Trip Restaurants", goldScored: "Restaurants" },
+    { gold: "Trip Restaurants", goldScored: "Restaurants" },
+    { gold: "Groceries" },
+  ];
+  const w = m.balancedWeights(rows, 5);
+  for (let i = 0; i < 5; i++) near(w[i], 1 / 10);
+  near(w[5], 1 / 2);
+});
+
 test("rowCost", () => {
   assert.equal(m.rowCost(row({ confidence: 4, correct: true }), 4, 10), 1);
   assert.equal(m.rowCost(row({ confidence: 5, correct: false }), 4, 10), 10);

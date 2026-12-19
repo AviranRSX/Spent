@@ -153,11 +153,11 @@ function isExcluded(r: SweepRow): boolean {
  * summarize normalizes by the total, so each repeat carries equal mass.
  */
 function weightById(rows: RowResult[]): Map<number, number> {
-  const gold = new Map<number, string>();
-  for (const r of rows) if (!gold.has(r.rowId)) gold.set(r.rowId, r.goldScored ?? r.gold);
-  const ids = [...gold.keys()];
-  const w = balancedWeights(ids.map((id) => ({ gold: gold.get(id) as string })));
-  return new Map(ids.map((id, i) => [id, w[i]]));
+  const first = new Map<number, RowResult>();
+  for (const r of rows) if (!first.has(r.rowId)) first.set(r.rowId, r);
+  const distinct = [...first.values()];
+  const w = balancedWeights(distinct);
+  return new Map(distinct.map((r, i) => [r.rowId, w[i]]));
 }
 
 function kpiSet(rows: RowResult[], weights: Map<number, number>, t: number): KpiSet {

@@ -774,6 +774,33 @@ test("per-category stats and confusion pairs group by the scored gold label", as
   assert.deepEqual(h.confusion, [{ gold: "Restaurants", predicted: "Groceries", count: 1 }]);
 });
 
+test("balanced KPIs put a trip version in its everyday category's weight group", async () => {
+  const { computeKpis } = await import("./eval/cli-support.mjs");
+  const metrics = await import("../src/lib/categorization-eval/metrics.ts");
+  let id = 0;
+  const r = (gold, goldScored, predicted) => ({
+    rowId: ++id, variant: "V0", repeat: 1, half: "tune", normalizedDescription: `d${id}`, gold, goldScored, predicted,
+    confidence: 7, correct: predicted === goldScored, invalid: false, batchIndex: 0, truncated: false,
+    resourceLimited: false, promptTokens: 10, durationMs: 1, config: { numCtx: 8192, batchSize: 50, k: 0 },
+  });
+  const rows = [
+    r("Restaurants", "Restaurants", "Restaurants"),
+    r("Restaurants", "Restaurants", "Restaurants"),
+    r("Restaurants", "Restaurants", "Restaurants"),
+    r("Trip Restaurants", "Restaurants", "Restaurants"),
+    r("Trip Restaurants", "Restaurants", "Restaurants"),
+    // The only error, a silent accept at confidence 7.
+    r("Groceries", "Groceries", "Utilities"),
+  ];
+  const meta = { runId: "synthetic", variantStatus: { V0: "ok" } };
+  const kpis = computeKpis({ meta, decisionRows: rows, allRows: rows, variants: ["V0"], halves: ["tune"], metrics });
+  // Scored labels: groups Restaurants (5 rows) and rare (1 row), so the error
+  // carries weight 1/2 and costs lambda * 1/2 = 5. Grouping by stored gold
+  // would pool all six rows as rare: 10 / 6.
+  const cost = kpis.variants.V0.halves.tune.expectedCost.mean;
+  assert.ok(Math.abs(cost - 5) < 1e-9, `expected cost 5, got ${cost}`);
+});
+
 test("readTripCategoryOverrides reads trip-version id to everyday id", async () => {
   const { readTripCategoryOverrides } = await import("./eval/cli-support.mjs");
   const dir = tempDir("spent-eval-trip-overrides-");

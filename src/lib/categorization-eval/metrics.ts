@@ -24,14 +24,19 @@ export function groupOf(
   return (counts.get(category) ?? 0) < rareThreshold ? RARE_GROUP : category;
 }
 
-/** One weight per row, in input order, summing to 1: every group gets equal mass. */
+/**
+ * One weight per row, in input order, summing to 1: every group gets equal
+ * mass. Groups use the scored gold label (`goldScored`, where a trip version
+ * counts as its everyday category) when present, else the stored `gold`.
+ */
 export function balancedWeights(
-  rows: Array<{ gold: string }>,
+  rows: Array<{ gold: string; goldScored?: string }>,
   rareThreshold = 5,
 ): number[] {
+  const labels = rows.map((r) => r.goldScored ?? r.gold);
   const counts = new Map<string, number>();
-  for (const r of rows) counts.set(r.gold, (counts.get(r.gold) ?? 0) + 1);
-  const groups = rows.map((r) => groupOf(r.gold, counts, rareThreshold));
+  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  const groups = labels.map((label) => groupOf(label, counts, rareThreshold));
   const groupSizes = new Map<string, number>();
   for (const g of groups) groupSizes.set(g, (groupSizes.get(g) ?? 0) + 1);
   const k = groupSizes.size;

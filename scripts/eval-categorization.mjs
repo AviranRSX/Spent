@@ -24,6 +24,7 @@ import {
   outIsSafe,
   parseCliArgs,
   readJsonIfExists,
+  leumiGoldCounts,
   removeTempCopy,
   sweepStaleCopies,
   computeKpis,
@@ -242,6 +243,8 @@ function goldStats(rows, half, m) {
     byHalfAndGroup: groups,
     unsplit: rows.filter((r) => !half.has(r.id)).length,
     orphanLabels,
+    // A later re-import that fills stored memos shows up here.
+    leumi: leumiGoldCounts(rows),
   };
 }
 
@@ -319,6 +322,8 @@ async function main() {
   const limits = { vramFraction: args.limits.vramFraction, minFreeRamMb: args.limits.minFreeRamMb };
   const guardActive = ai.id === "ollama";
   let samplesSinceCheck = [];
+  const allSamples = [];
+  const windows = [];
   let latestSample = null;
   let firstSample;
   const firstSampleSeen = new Promise((resolve) => (firstSample = resolve));
@@ -329,6 +334,7 @@ async function main() {
     onSample: (sample) => {
       latestSample = sample;
       appendJsonl("resources.jsonl", sample);
+      allSamples.push(sample);
       samplesSinceCheck.push(sample);
       firstSample(sample);
     },
@@ -413,6 +419,8 @@ async function main() {
         const state = { stop: null, tripped: null, truncated: false, maxPromptTokens: 0, loadedAt: null };
         samplesSinceCheck = [];
         const current = { ...variant, examples: variant.examples && config.k > 0 ? { k: config.k } : null };
+        const window = { variant: id, config, from: new Date().toISOString(), to: null };
+        windows.push(window);
         const results = await m.runVariant({
           provider: wrapProvider(state, config.numCtx),
           variant: current,
@@ -435,6 +443,7 @@ async function main() {
             });
           },
         });
+        window.to = new Date().toISOString();
         maxPromptTokens = Math.max(maxPromptTokens, state.maxPromptTokens);
         const final = !state.truncated && !state.tripped;
         for (const r of results) {
@@ -471,7 +480,16 @@ async function main() {
   sampler = null;
   meta.finishedAt = new Date().toISOString();
   writeMeta();
-  const kpis = computeKpis({ meta, decisionRows, allRows, variants: args.variants, halves: args.halves, metrics: m });
+  const kpis = computeKpis({
+    meta,
+    decisionRows,
+    allRows,
+    variants: args.variants,
+    halves: args.halves,
+    metrics: m,
+    samples: allSamples,
+    windows,
+  });
   fs.writeFileSync(file("report.json"), `${JSON.stringify(kpis, null, 2)}\n`);
   fs.writeFileSync(file("report.md"), renderReport({ meta, kpis, halves: args.halves }));
 

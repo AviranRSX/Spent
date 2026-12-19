@@ -292,11 +292,22 @@ test("cli writes a run folder", async () => {
   assert.equal(reportJson.variants.V0.halves.test.rows, 9);
   assert.ok(Number.isFinite(reportJson.variants.V0.halves.tune.expectedCost.mean));
   assert.ok(Number.isFinite(reportJson.variants.V0.halves.test.brier.mean));
+  assert.ok(reportJson.variants.V0.halves.tune.perCategory.length > 0);
+  assert.ok(Array.isArray(reportJson.variants.V0.halves.tune.confusion));
+  const resources = reportJson.resources.filter((r) => r.variant === "V0");
+  assert.equal(resources.length, 1);
+  assert.ok(resources[0].samples >= 1, "the placement sample after the first call counts");
+  assert.equal(resources[0].offloaded, "no");
+  assert.deepEqual(resources[0].config, { numCtx: 8192, batchSize: 50, k: 0 });
+  assert.match(report, /## Per-category accuracy/);
+  assert.match(report, /## Top confusion pairs/);
+  assert.match(report, /## Resources/);
 
   const meta = readJson(path.join(runDir, "meta.json"));
   assert.equal(meta.model, MODEL);
   assert.equal(meta.provider, "ollama");
   assert.equal(meta.gold.total, GOLD_COUNT);
+  assert.deepEqual(meta.gold.leumi, { rows: 4, withStoredMemo: 0, withDetails: 0 });
 
   for (const file of ["prompts.jsonl", "resources.jsonl"]) {
     assert.ok(readFileSync(path.join(runDir, file), "utf8").trim().length > 0, file);
@@ -444,6 +455,7 @@ test("leumi file adds its notes to the gold rows and the prompt", async () => {
   const runDir = path.join(out, "runs", runDirs(out)[0]);
   const meta = readJson(path.join(runDir, "meta.json"));
   assert.deepEqual(meta.leumi, { matched: 2, unmatchedStored: 2, unmatchedFile: 1, withDetails: 1 });
+  assert.deepEqual(meta.gold.leumi, { rows: 4, withStoredMemo: 0, withDetails: 1 });
   const gold = readJson(path.join(runDir, "gold.json"));
   assert.deepEqual(
     gold.filter((g) => g.details !== null).map((g) => g.details),
@@ -512,6 +524,113 @@ test("report flags a variant whose decision rows mix configs", async () => {
   assert.equal(kpis.variants.V0.configs.length, 2);
   assert.equal(kpis.variants.V0.halves.tune.repeats, 2);
   assert.match(renderReport({ meta, kpis, halves: ["tune"] }), /V0 mixes configs across repeats/);
+});
+
+test("prompt tokens per row divide by rows with known tokens", async () => {
+  const { computeKpis } = await import("./eval/cli-support.mjs");
+  const metrics = await import("../src/lib/categorization-eval/metrics.ts");
+  const base = { variant: "V0", repeat: 1, half: "tune", gold: "Groceries", predicted: "Groceries", confidence: 6,
+    correct: true, invalid: false, truncated: false, resourceLimited: false, durationMs: 10,
+    config: { numCtx: 8192, batchSize: 50, k: 0 } };
+  // Batch 0: four rows, 1000 tokens. Batch 1: two rows, tokens unknown.
+  const rows = [
+    ...[1, 2, 3, 4].map((id) => ({ ...base, rowId: id, normalizedDescription: `d${id}`, batchIndex: 0, promptTokens: 1000 })),
+    ...[5, 6].map((id) => ({ ...base, rowId: id, normalizedDescription: `d${id}`, batchIndex: 1, promptTokens: null })),
+  ];
+  const meta = { runId: "synthetic", variantStatus: { V0: "ok" } };
+  const kpis = computeKpis({ meta, decisionRows: rows, allRows: rows, variants: ["V0"], halves: ["tune"], metrics });
+  assert.equal(kpis.variants.V0.promptTokensPerRow, 250);
+  assert.equal(kpis.variants.V0.wallMsPerRow, 20 / 6);
+});
+
+test("per-category accuracy and top confusion pairs per variant and half", async () => {
+  const { computeKpis, renderReport } = await import("./eval/cli-support.mjs");
+  const metrics = await import("../src/lib/categorization-eval/metrics.ts");
+  let id = 0;
+  const r = (gold, predicted, { repeat = 1, invalid = false } = {}) => ({
+    rowId: ++id, variant: "V0", repeat, half: "tune", normalizedDescription: `d${id}`, gold, predicted,
+    confidence: 6, correct: !invalid && predicted === gold, invalid, batchIndex: 0, truncated: false,
+    resourceLimited: false, promptTokens: 10, durationMs: 1, config: { numCtx: 8192, batchSize: 50, k: 0 },
+  });
+  const rows = [
+    r("Groceries", "Groceries"), r("Groceries", "Groceries"), r("Groceries", "Restaurants"),
+    r("Groceries", "Restaurants", { repeat: 2 }),
+    r("Rent", "Utilities"), r("Rent", null, { invalid: true }), r("Rent", "Made Up", { invalid: true }),
+  ];
+  const meta = { runId: "synthetic", provider: "ollama", model: MODEL, args: { runs: 2 }, warnings: [],
+    variantStatus: { V0: "ok" }, truncation: [], notFeasible: [], configChanges: [] };
+  const kpis = computeKpis({ meta, decisionRows: rows, allRows: rows, variants: ["V0"], halves: ["tune"], metrics });
+  const h = kpis.variants.V0.halves.tune;
+  assert.deepEqual(h.perCategory, [
+    { category: "Groceries", rows: 4, correct: 2, accuracy: 0.5 },
+    { category: "Rent", rows: 3, correct: 0, accuracy: 0 },
+  ]);
+  assert.deepEqual(h.confusion, [
+    { gold: "Groceries", predicted: "Restaurants", count: 2 },
+    { gold: "Rent", predicted: "(no answer)", count: 1 },
+    { gold: "Rent", predicted: "Made Up (not in list)", count: 1 },
+    { gold: "Rent", predicted: "Utilities", count: 1 },
+  ]);
+  const md = renderReport({ meta, kpis, halves: ["tune"] });
+  assert.match(md, /\| V0 \| tune \| Groceries \| 4 \| 0\.500 \|/);
+  assert.match(md, /\| V0 \| tune \| Groceries \| Restaurants \| 2 \|/);
+});
+
+test("confusion pairs keep the top 10", async () => {
+  const { computeKpis } = await import("./eval/cli-support.mjs");
+  const metrics = await import("../src/lib/categorization-eval/metrics.ts");
+  const rows = [];
+  for (let k = 0; k < 12; k++) {
+    for (let n = 0; n <= k; n++) {
+      rows.push({ rowId: rows.length + 1, variant: "V0", repeat: 1, half: "tune", normalizedDescription: `d${rows.length}`,
+        gold: "Groceries", predicted: `Wrong ${String(k).padStart(2, "0")}`, confidence: 6, correct: false, invalid: false,
+        batchIndex: 0, truncated: false, resourceLimited: false, promptTokens: 10, durationMs: 1 });
+    }
+  }
+  const meta = { runId: "synthetic", variantStatus: { V0: "ok" } };
+  const kpis = computeKpis({ meta, decisionRows: rows, allRows: rows, variants: ["V0"], halves: ["tune"], metrics });
+  const confusion = kpis.variants.V0.halves.tune.confusion;
+  assert.equal(confusion.length, 10);
+  assert.deepEqual(confusion.map((c) => c.count), [12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+});
+
+test("resources per variant and config come from samples inside its attempts", async () => {
+  const { summarizeResources } = await import("./eval/cli-support.mjs");
+  const big = { numCtx: 8192, batchSize: 50, k: 0 };
+  const small = { numCtx: 4096, batchSize: 50, k: 0 };
+  const windows = [
+    { variant: "V0", config: big, from: "2026-01-01T00:00:10.000Z", to: "2026-01-01T00:00:20.000Z" },
+    { variant: "V0", config: small, from: "2026-01-01T00:00:20.000Z", to: "2026-01-01T00:00:30.000Z" },
+    { variant: "V1", config: big, from: "2026-01-01T00:00:40.000Z", to: "2026-01-01T00:00:50.000Z" },
+  ];
+  const s = (sec, vramUsedMb, freeRamMb, offloaded) => ({
+    measuredAt: `2026-01-01T00:00:${String(sec).padStart(2, "0")}.000Z`,
+    vramUsedMb, vramTotalMb: vramUsedMb === null ? null : 24000, freeRamMb, offloaded,
+  });
+  const samples = [
+    s(5, 100, 30000, null), // idle, before any attempt
+    s(12, 20000, 12000, false),
+    s(15, 23500, 9000, true),
+    s(25, 18000, 15000, false),
+    s(35, 1000, 1000, true), // between attempts
+    s(45, null, 20000, null),
+  ];
+  assert.deepEqual(summarizeResources(samples, windows), [
+    { variant: "V0", config: big, samples: 2, peakVramMb: 23500, vramTotalMb: 24000, minFreeRamMb: 9000, offloaded: "yes" },
+    { variant: "V0", config: small, samples: 1, peakVramMb: 18000, vramTotalMb: 24000, minFreeRamMb: 15000, offloaded: "no" },
+    { variant: "V1", config: big, samples: 1, peakVramMb: null, vramTotalMb: null, minFreeRamMb: 20000, offloaded: "unknown" },
+  ]);
+});
+
+test("leumi gold counts: stored memo and matched details", async () => {
+  const { leumiGoldCounts } = await import("./eval/cli-support.mjs");
+  const rows = [
+    { provider: "leumi_bank_account", memo: "Synthetic memo", details: "Synthetic details" },
+    { provider: "leumi_bank_account", memo: "  ", details: null },
+    { provider: "leumi_bank_account", memo: null, details: "Synthetic details" },
+    { provider: "hapoalim_bank_account", memo: "Synthetic memo", details: null },
+  ];
+  assert.deepEqual(leumiGoldCounts(rows), { rows: 3, withStoredMemo: 1, withDetails: 2 });
 });
 
 // ---------- temp copy cleanup ----------

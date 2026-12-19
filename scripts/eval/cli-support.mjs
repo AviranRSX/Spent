@@ -297,15 +297,88 @@ function configKey(config) {
   return JSON.stringify(config ?? null);
 }
 
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** Leumi gold rows, those with a non-empty stored memo, and those with matched file details. */
+export function leumiGoldCounts(rows) {
+  const leumi = rows.filter((r) => r.provider === "leumi_bank_account");
+  const filled = (v) => typeof v === "string" && v.trim() !== "";
+  return {
+    rows: leumi.length,
+    withStoredMemo: leumi.filter((r) => filled(r.memo)).length,
+    withDetails: leumi.filter((r) => filled(r.details)).length,
+  };
+}
+
+/** Unweighted accuracy per gold category, pooled over repeats, sorted by name. */
+function perCategory(rows) {
+  const by = new Map();
+  for (const r of rows) {
+    const e = by.get(r.gold) ?? { category: r.gold, rows: 0, correct: 0 };
+    e.rows += 1;
+    if (!r.invalid && r.predicted !== null && r.correct) e.correct += 1;
+    by.set(r.gold, e);
+  }
+  return [...by.values()]
+    .sort((a, b) => cmp(a.category, b.category))
+    .map((e) => ({ ...e, accuracy: e.correct / e.rows }));
+}
+
+/** The `limit` most frequent gold -> predicted errors, pooled over repeats. */
+function confusionPairs(rows, limit = 10) {
+  const by = new Map();
+  for (const r of rows) {
+    const invalid = r.invalid || r.predicted === null;
+    if (!invalid && r.correct) continue;
+    const predicted = r.predicted === null ? "(no answer)" : invalid ? `${r.predicted} (not in list)` : r.predicted;
+    const key = JSON.stringify([r.gold, predicted]);
+    const e = by.get(key) ?? { gold: r.gold, predicted, count: 0 };
+    e.count += 1;
+    by.set(key, e);
+  }
+  return [...by.values()]
+    .sort((a, b) => b.count - a.count || cmp(a.gold, b.gold) || cmp(a.predicted, b.predicted))
+    .slice(0, limit);
+}
+
+/**
+ * Peak VRAM, minimum free RAM and offload status per (variant, config) from
+ * the sampler's samples whose measurement started inside one of that pair's
+ * attempt windows ({variant, config, from, to}, ISO strings). Samples between
+ * attempts (idle, other variants) are not counted.
+ */
+export function summarizeResources(samples, windows) {
+  const out = new Map();
+  for (const w of windows) {
+    const key = `${w.variant}|${configKey(w.config)}`;
+    if (!out.has(key)) {
+      out.set(key, { variant: w.variant, config: w.config, samples: 0, peakVramMb: null, vramTotalMb: null, minFreeRamMb: null, offload: new Set() });
+    }
+    const e = out.get(key);
+    for (const sample of samples) {
+      if (sample.measuredAt < w.from || sample.measuredAt > w.to) continue;
+      e.samples += 1;
+      if (sample.vramUsedMb != null) e.peakVramMb = Math.max(e.peakVramMb ?? 0, sample.vramUsedMb);
+      if (sample.vramTotalMb != null) e.vramTotalMb = sample.vramTotalMb;
+      if (sample.freeRamMb != null) e.minFreeRamMb = Math.min(e.minFreeRamMb ?? Infinity, sample.freeRamMb);
+      e.offload.add(sample.offloaded ?? null);
+    }
+  }
+  return [...out.values()].map(({ offload, ...e }) => ({
+    ...e,
+    offloaded: offload.has(true) ? "yes" : offload.has(false) ? "no" : "unknown",
+  }));
+}
+
 /**
  * KPIs at t = 4, lambda = 10 per variant and half over the decision rows,
  * with mean, min and max over repeats. Expected cost and Brier use
  * category-balanced weights; the rest are unweighted. Token and time per row
  * count each (variant, repeat, batch) once.
  */
-export function computeKpis({ meta, decisionRows, allRows, variants, halves, metrics }) {
+export function computeKpis({ meta, decisionRows, allRows, variants, halves, metrics, samples = [], windows = [] }) {
   const { summarize, balancedWeights } = metrics;
-  const out = { runId: meta.runId, t: T, lambda: LAMBDA, variants: {} };
+  const out = { runId: meta.runId, t: T, lambda: LAMBDA, variants: {}, resources: summarizeResources(samples, windows) };
   for (const variant of variants) {
     const rows = decisionRows.filter((r) => r.variant === variant);
     const entry = { status: meta.variantStatus[variant] ?? "not run", halves: {} };
@@ -335,18 +408,32 @@ export function computeKpis({ meta, decisionRows, allRows, variants, halves, met
         }
         entry.halves[half] = { rows: n, repeats: byRepeat.size };
         for (const [name, values] of Object.entries(k)) entry.halves[half][name] = stats(values);
+        const halfRows = [...byRepeat.values()].flat();
+        entry.halves[half].perCategory = perCategory(halfRows);
+        entry.halves[half].confusion = confusionPairs(halfRows);
       }
     }
+    // Tokens and time are per batch: count each batch once. Tokens divide by
+    // the rows of batches whose count is known.
     const batches = new Map();
-    for (const r of rows) batches.set(`${r.repeat}|${r.batchIndex}`, r);
+    for (const r of rows) {
+      const key = `${r.repeat}|${r.batchIndex}`;
+      const b = batches.get(key) ?? { row: r, size: 0 };
+      b.size += 1;
+      batches.set(key, b);
+    }
     let tokens = 0;
+    let tokenRows = 0;
     let ms = 0;
-    for (const r of batches.values()) {
-      tokens += r.promptTokens ?? 0;
+    for (const { row: r, size } of batches.values()) {
+      if (r.promptTokens != null) {
+        tokens += r.promptTokens;
+        tokenRows += size;
+      }
       ms += r.durationMs;
     }
     const all = allRows.filter((r) => r.variant === variant);
-    entry.promptTokensPerRow = rows.length ? tokens / rows.length : null;
+    entry.promptTokensPerRow = tokenRows ? tokens / tokenRows : null;
     entry.wallMsPerRow = rows.length ? ms / rows.length : null;
     entry.truncatedRows = all.filter((r) => r.truncated).length;
     entry.resourceLimitedRows = all.filter((r) => r.resourceLimited).length;
@@ -408,6 +495,66 @@ export function renderReport({ meta, kpis, halves }) {
     const configs = v.configs.map((c) => `ctx ${c.numCtx}, batch ${c.batchSize}, k ${c.k}`).join("; ");
     lines.push(
       `| ${variant} | ${configs || "n/a"} | ${v.promptTokensPerRow === null ? "n/a" : fmt(v.promptTokensPerRow, 1)} | ${v.wallMsPerRow === null ? "n/a" : fmt(v.wallMsPerRow, 1)} | ${v.truncatedRows} | ${v.resourceLimitedRows} |`
+    );
+  }
+
+  lines.push(
+    "",
+    "## Resources",
+    "",
+    "Per variant and config, from the resource samples taken during its attempts (including superseded ones). Offloaded: part of the model ran on the CPU in at least one sample.",
+    "",
+    "| Variant | Config | Samples | Peak VRAM (MB) | VRAM total (MB) | Min free RAM (MB) | Offloaded |",
+    "|---|---|---|---|---|---|---|"
+  );
+  const na = (x) => (x == null ? "n/a" : String(x));
+  for (const r of kpis.resources ?? []) {
+    lines.push(
+      `| ${r.variant} | ${r.config ? `ctx ${r.config.numCtx}, batch ${r.config.batchSize}, k ${r.config.k}` : "n/a"} | ${r.samples} | ${na(r.peakVramMb)} | ${na(r.vramTotalMb)} | ${na(r.minFreeRamMb)} | ${r.offloaded} |`
+    );
+  }
+  if (meta.hasGpu === false) lines.push("", "No GPU found (nvidia-smi): VRAM was not measured and the VRAM limit was not checked.");
+
+  lines.push(
+    "",
+    "## Per-category accuracy",
+    "",
+    "Unweighted, per half, pooled over repeats.",
+    "",
+    "| Variant | Half | Category | Rows | Accuracy |",
+    "|---|---|---|---|---|"
+  );
+  for (const [variant, v] of Object.entries(kpis.variants)) {
+    for (const half of halves) {
+      for (const c of v.halves[half]?.perCategory ?? []) {
+        lines.push(`| ${variant} | ${half} | ${c.category} | ${c.rows} | ${fmt(c.accuracy)} |`);
+      }
+    }
+  }
+  lines.push(
+    "",
+    "## Top confusion pairs",
+    "",
+    "The 10 most frequent gold to predicted errors per variant and half, pooled over repeats. \"(no answer)\" is a missing answer; \"(not in list)\" a name outside the categories sent.",
+    "",
+    "| Variant | Half | Gold | Predicted | Count |",
+    "|---|---|---|---|---|"
+  );
+  for (const [variant, v] of Object.entries(kpis.variants)) {
+    for (const half of halves) {
+      for (const c of v.halves[half]?.confusion ?? []) {
+        lines.push(`| ${variant} | ${half} | ${c.gold} | ${c.predicted} | ${c.count} |`);
+      }
+    }
+  }
+
+  if (meta.gold?.leumi) {
+    const l = meta.gold.leumi;
+    lines.push(
+      "",
+      "## Leumi gold rows",
+      "",
+      `${l.rows} Leumi rows; ${l.withStoredMemo} with a stored memo, ${l.withDetails} with details matched from the export file.`
     );
   }
 

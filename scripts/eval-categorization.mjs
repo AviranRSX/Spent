@@ -1,0 +1,453 @@
+// `npm run eval:categorization`: runs prompt variants on the gold set and
+// writes a run folder (see docs/superpowers/specs/2026-12-19-categorization-prompt-eval-design.md).
+//
+// The source database is never written: it is copied into a temp dir first
+// and SPENT_DATA_DIR points at the copy before any src/server module loads.
+// The copy holds real data in plaintext, so it is deleted on exit and on
+// SIGINT. No API key is decrypted: cloud providers take their key from the
+// environment.
+//
+// Resource back-off: runVariant runs a whole (variant, seed). After the first
+// breached batch the remaining calls of that attempt are skipped, the attempt's
+// rows are kept in rows.jsonl flagged `superseded`, and the whole (variant,
+// seed) runs again with the stepped-down config.
+import fs from "node:fs";
+import { registerHooks } from "node:module";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  assertTmpDirOutsideRepo,
+  copyDatabaseReadOnly,
+  gitCommit,
+  makeRunDir,
+  outIsSafe,
+  parseCliArgs,
+  readJsonIfExists,
+  renderReport,
+  UsageError,
+} from "./eval/cli-support.mjs";
+import { startSampler } from "./eval/resource-sampler.mjs";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
+const SRC_ROOT = path.join(REPO_ROOT, "src");
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      const target = path.join(SRC_ROOT, specifier.slice(2));
+      const withExt = path.extname(target) === "" ? `${target}.ts` : target;
+      return nextResolve(pathToFileURL(withExt).href, context);
+    }
+    if (
+      specifier.startsWith(".") &&
+      path.extname(specifier) === "" &&
+      context.parentURL?.includes("/src/")
+    ) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const PROVIDERS = ["hapoalim_bank_account", "leumi_bank_account"];
+const SAMPLER_INTERVAL_MS = 2000;
+const IDLE_SAMPLE_TIMEOUT_MS = 10_000;
+const BASELINE_NOT_FEASIBLE =
+  "Baseline does not fit on this machine within the resource limits. The local-model approach is not relevant here.";
+const EXIT_BASELINE_NOT_FEASIBLE = 2;
+const EXIT_TRUNCATED = 3;
+
+let tmpCopy = null;
+let sampler = null;
+
+function cleanup() {
+  sampler?.stop();
+  sampler = null;
+  try {
+    globalThis._db?.close();
+  } catch {
+    // Closing twice or after an error is fine.
+  }
+  globalThis._db = undefined;
+  if (tmpCopy) {
+    fs.rmSync(tmpCopy, { recursive: true, force: true });
+    tmpCopy = null;
+  }
+}
+
+process.on("SIGINT", () => {
+  cleanup();
+  process.exit(130);
+});
+
+const fromSrc = (rel) => pathToFileURL(path.join(SRC_ROOT, rel)).href;
+
+async function loadModules() {
+  const [gold, runner, variants, settings, workspaces, ollama, split, leumi, metrics, guard, db] =
+    await Promise.all([
+      import(fromSrc("server/eval/gold-set.ts")),
+      import(fromSrc("server/eval/runner.ts")),
+      import(fromSrc("server/ai/prompt-variants.ts")),
+      import(fromSrc("server/db/queries/settings.ts")),
+      import(fromSrc("server/db/queries/workspaces.ts")),
+      import(fromSrc("server/ai/providers/ollama.ts")),
+      import(fromSrc("lib/categorization-eval/split.ts")),
+      import(fromSrc("lib/categorization-eval/leumi-info.ts")),
+      import(fromSrc("lib/categorization-eval/metrics.ts")),
+      import(fromSrc("lib/categorization-eval/resource-guard.ts")),
+      import(fromSrc("server/db/index.ts")),
+    ]);
+  return { ...gold, ...runner, ...variants, ...settings, ...workspaces, ...ollama, ...split, ...leumi, ...metrics, ...guard, ...db };
+}
+
+async function buildProvider(args, m) {
+  const settings = m.getAISettings();
+  const id = args.provider ?? settings.aiProvider;
+  if (!args.provider && id !== "ollama") {
+    throw new UsageError(
+      id === "none"
+        ? "No AI provider is configured. Pass --provider."
+        : `The configured provider is ${id}, a cloud API. Pass --provider ${id} to send rows off this machine.`
+    );
+  }
+  if (id === "ollama") {
+    const url = (args.ollamaUrl ?? settings.ollamaUrl).replace(/\/+$/, "");
+    const model = args.model ?? settings.ollamaModel;
+    return { id, model, url, provider: new m.OllamaProvider(url, model) };
+  }
+  const cloud = {
+    claude: { env: "ANTHROPIC_API_KEY", file: "server/ai/providers/claude.ts", cls: "ClaudeProvider", model: settings.claudeModel },
+    openai: { env: "OPENAI_API_KEY", file: "server/ai/providers/openai.ts", cls: "OpenAIProvider", model: settings.openaiModel },
+  }[id];
+  if (!cloud) throw new UsageError(`Unknown provider: ${id}`);
+  const key = process.env[cloud.env];
+  if (!key) throw new UsageError(`--provider ${id} needs the ${cloud.env} environment variable.`);
+  console.error(`Notice: ${id} is a cloud provider; gold rows are sent off this machine.`);
+  const model = args.model ?? cloud.model;
+  const mod = await import(fromSrc(cloud.file));
+  return { id, model, url: null, provider: new mod[cloud.cls](key, model) };
+}
+
+function buildVariants(args, m) {
+  const out = {};
+  for (const id of args.variants) {
+    let variant;
+    try {
+      variant = m.combineVariants(id.split("+"));
+    } catch (error) {
+      throw new UsageError(error.message);
+    }
+    if (variant.requiresConventions) {
+      const conventions = readJsonIfExists(args.conventionsFile);
+      if (!conventions) throw new UsageError("V4 needs data/eval/conventions.json");
+      variant.categoryDescriptionOverrides = conventions;
+    }
+    if (variant.examples && args.k !== null) variant.examples = args.k > 0 ? { k: args.k } : null;
+    out[id] = variant;
+  }
+  return out;
+}
+
+async function attachLeumiInfo(args, m, workspaceId, rows) {
+  const parser = (await import("../src/lib/imports/xlsx-parser.js")).default;
+  const buffer = fs.readFileSync(args.leumiFile);
+  const detected = await parser.detectWorkbookBuffer(buffer);
+  if (!detected.ok || detected.templateType !== "leumi_bank_account") {
+    throw new UsageError("--leumi-file is not a Leumi bank export");
+  }
+  const parsed = await parser.parseWorkbookBuffer(buffer, {
+    templateType: "leumi_bank_account",
+    sourceLabel: "leumi",
+  });
+  const leumiRows = rows.filter((r) => r.provider === "leumi_bank_account");
+  const identifier = m.getDb().prepare("SELECT identifier FROM transactions WHERE id = ? AND workspace_id = ?");
+  const stored = leumiRows.map((r) => ({
+    id: r.id,
+    date: r.date,
+    chargedAmount: r.chargedAmount,
+    identifier: identifier.get(r.id, workspaceId)?.identifier ?? null,
+  }));
+  const fileRows = parsed.transactions.map((t) => ({
+    date: t.date,
+    chargedAmount: t.chargedAmount,
+    identifier: t.identifier == null ? undefined : String(t.identifier),
+    memo: t.memo,
+  }));
+  const match = m.matchLeumiInfo(fileRows, stored);
+  for (const row of leumiRows) row.details = match.infoById.get(row.id) ?? null;
+  return {
+    matched: match.matched,
+    unmatchedStored: match.unmatchedStored.length,
+    unmatchedFile: match.unmatchedFile,
+    withDetails: match.infoById.size,
+  };
+}
+
+function loadSplit(args, m, rows) {
+  const file = path.join(args.out, "split.json");
+  const existing = args.resplit ? undefined : readJsonIfExists(file);
+  let assignments = existing?.rows;
+  if (!assignments) {
+    assignments = Object.fromEntries(m.hybridSplit(rows));
+    fs.mkdirSync(args.out, { recursive: true });
+    const body = { createdAt: new Date().toISOString(), workspace: args.workspace, until: args.until, rows: assignments };
+    fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`);
+  }
+  return new Map(Object.entries(assignments).map(([id, h]) => [Number(id), h]));
+}
+
+function goldStats(rows, half, m) {
+  const byHalf = { tune: new Map(), test: new Map() };
+  for (const r of rows) {
+    const h = half.get(r.id);
+    if (h) byHalf[h].set(r.gold, (byHalf[h].get(r.gold) ?? 0) + 1);
+  }
+  const groups = {};
+  for (const h of ["tune", "test"]) {
+    groups[h] = {};
+    for (const [label, n] of byHalf[h]) {
+      const g = m.groupOf(label, byHalf[h]);
+      groups[h][g] = (groups[h][g] ?? 0) + n;
+    }
+  }
+  const orphanLabels = [];
+  const labels = new Set([...byHalf.tune.keys(), ...byHalf.test.keys()]);
+  for (const label of labels) {
+    const tune = byHalf.tune.get(label) ?? 0;
+    const test = byHalf.test.get(label) ?? 0;
+    if (tune + test >= 2 && (tune === 0 || test === 0)) orphanLabels.push({ label, tune, test });
+  }
+  return {
+    total: rows.length,
+    byHalf: { tune: [...byHalf.tune.values()].reduce((a, b) => a + b, 0), test: [...byHalf.test.values()].reduce((a, b) => a + b, 0) },
+    byHalfAndGroup: groups,
+    unsplit: rows.filter((r) => !half.has(r.id)).length,
+    orphanLabels,
+  };
+}
+
+async function main() {
+  const args = parseCliArgs(process.argv.slice(2));
+  if (!outIsSafe(args.out)) {
+    throw new UsageError(
+      `Refusing to write to ${args.out}: --out must be git-ignored, outside a git work tree, or under the OS temp dir.`
+    );
+  }
+  assertTmpDirOutsideRepo(args.tmpDir, REPO_ROOT);
+
+  tmpCopy = copyDatabaseReadOnly(args.db, args.tmpDir);
+  process.env.SPENT_DATA_DIR = tmpCopy;
+  const m = await loadModules();
+
+  const variants = buildVariants(args, m);
+  const workspace = m.listWorkspaces().find((w) => w.name === args.workspace);
+  if (!workspace) {
+    const names = m.listWorkspaces().map((w) => w.name).join(", ");
+    throw new UsageError(`Unknown workspace "${args.workspace}". Workspaces: ${names}`);
+  }
+  const ai = await buildProvider(args, m);
+
+  const exclusionsRaw = readJsonIfExists(args.excludeFile);
+  const excludeIds = Array.isArray(exclusionsRaw) ? exclusionsRaw : (exclusionsRaw?.ids ?? []);
+  const gold = m.loadGoldSet({ workspaceId: workspace.id, until: args.until, providers: PROVIDERS, excludeIds });
+  const leumi = args.leumiFile ? await attachLeumiInfo(args, m, workspace.id, gold.rows) : null;
+  const half = loadSplit(args, m, gold.rows);
+
+  const run = makeRunDir(path.join(args.out, "runs"), args.variants);
+  const file = (name) => path.join(run.dir, name);
+  const appendJsonl = (name, value) => fs.appendFileSync(file(name), `${JSON.stringify(value)}\n`);
+  fs.writeFileSync(
+    file("gold.json"),
+    `${JSON.stringify(gold.rows.map((r) => ({ ...r, half: half.get(r.id) ?? null })), null, 2)}\n`
+  );
+  fs.writeFileSync(file("rows.jsonl"), "");
+  fs.writeFileSync(file("prompts.jsonl"), "");
+
+  const meta = {
+    runId: run.id,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    gitCommit: gitCommit(REPO_ROOT),
+    args,
+    workspace: workspace.name,
+    provider: ai.id,
+    model: ai.model,
+    gold: goldStats(gold.rows, half, m),
+    excluded: {
+      exclusionList: excludeIds.length,
+      exclusionsFileMissing: exclusionsRaw === undefined,
+      naturalTransfer: gold.excludedNaturalTransfer,
+    },
+    leumi,
+    hasGpu: null,
+    idleSample: null,
+    warnings: [],
+    variantStatus: {},
+    configChanges: [],
+    notFeasible: [],
+    truncation: [],
+  };
+  const writeMeta = () => fs.writeFileSync(file("meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
+  writeMeta();
+
+  // ---------- resource sampler and guard ----------
+  const limits = { vramFraction: args.limits.vramFraction, minFreeRamMb: args.limits.minFreeRamMb };
+  const guardActive = ai.id === "ollama";
+  const pendingBreaches = new Set();
+  let latestSample = null;
+  let firstSample;
+  const firstSampleSeen = new Promise((resolve) => (firstSample = resolve));
+  sampler = startSampler({
+    intervalMs: SAMPLER_INTERVAL_MS,
+    ollamaUrl: ai.url ?? "http://127.0.0.1:1",
+    model: ai.model,
+    onSample: (sample) => {
+      latestSample = sample;
+      appendJsonl("resources.jsonl", sample);
+      for (const code of m.breaches(sample, limits)) pendingBreaches.add(code);
+      firstSample(sample);
+    },
+  });
+  meta.hasGpu = sampler.hasGpu;
+  if (!sampler.hasGpu) meta.warnings.push("no nvidia-smi: VRAM limit not checked");
+  // The idle sample is taken before the first call loads the model.
+  let idleTimer;
+  meta.idleSample = await Promise.race([
+    firstSampleSeen,
+    new Promise((resolve) => (idleTimer = setTimeout(() => resolve(null), IDLE_SAMPLE_TIMEOUT_MS))),
+  ]);
+  clearTimeout(idleTimer);
+
+  // Breaches of every sample since the last check plus the latest one. Once
+  // tripped it stays tripped, and the attempt's remaining calls are skipped.
+  function makeGuard(state) {
+    return {
+      check() {
+        if (!guardActive) return [];
+        const codes = new Set(pendingBreaches);
+        pendingBreaches.clear();
+        if (latestSample) for (const c of m.breaches(latestSample, limits)) codes.add(c);
+        if (codes.size > 0 && !state.tripped) {
+          state.tripped = [...codes];
+          state.stop ??= "skipped after a resource breach";
+        }
+        return state.tripped ?? [];
+      },
+    };
+  }
+
+  function wrapProvider(state, numCtx) {
+    return {
+      async categorize(transactions, categories, options) {
+        if (state.stop) throw new Error(state.stop);
+        return ai.provider.categorize(transactions, categories, {
+          ...options,
+          onUsage: (usage) => {
+            options?.onUsage?.(usage);
+            if (usage.promptTokens == null) return;
+            state.maxPromptTokens = Math.max(state.maxPromptTokens, usage.promptTokens);
+            if (usage.promptTokens >= numCtx) {
+              state.truncated = true;
+              state.stop ??= "skipped after a truncated prompt";
+            }
+          },
+        });
+      },
+    };
+  }
+
+  // ---------- runs ----------
+  let systemPromptWritten = false;
+  const allRows = [];
+  const decisionRows = [];
+  let exitCode = 0;
+
+  outer: for (const id of args.variants) {
+    const variant = variants[id];
+    let config = { numCtx: args.numCtx, batchSize: args.batchSize, k: variant.examples?.k ?? 0 };
+    let maxPromptTokens = 0;
+    meta.variantStatus[id] = "ok";
+    seeds: for (let seed = 1; seed <= args.runs; seed++) {
+      for (let attempt = 1; ; attempt++) {
+        const state = { stop: null, tripped: null, truncated: false, maxPromptTokens: 0 };
+        pendingBreaches.clear();
+        const current = { ...variant, examples: variant.examples && config.k > 0 ? { k: config.k } : null };
+        const results = await m.runVariant({
+          provider: wrapProvider(state, config.numCtx),
+          variant: current,
+          rows: gold.rows,
+          half,
+          halves: args.halves,
+          workspaceId: workspace.id,
+          repeat: seed,
+          seed,
+          config,
+          examplePool: gold.rows,
+          guard: makeGuard(state),
+          onPrompt: (p) => {
+            if (!systemPromptWritten) {
+              appendJsonl("prompts.jsonl", { type: "system", systemPrompt: p.systemPrompt });
+              systemPromptWritten = true;
+            }
+            appendJsonl("prompts.jsonl", {
+              type: "user", variant: id, repeat: seed, seed, attempt, batchIndex: p.batchIndex, config, userPrompt: p.userPrompt,
+            });
+          },
+        });
+        maxPromptTokens = Math.max(maxPromptTokens, state.maxPromptTokens);
+        const final = !state.truncated && !state.tripped;
+        for (const r of results) {
+          appendJsonl("rows.jsonl", { ...r, attempt, superseded: !final });
+          allRows.push(r);
+          if (final) decisionRows.push(r);
+        }
+        if (state.truncated) {
+          meta.variantStatus[id] = `truncated at num_ctx ${config.numCtx}`;
+          meta.truncation.push({ variant: id, message: `truncated at num_ctx ${config.numCtx}, raise --num-ctx` });
+          exitCode = EXIT_TRUNCATED;
+          break seeds;
+        }
+        if (final) break;
+        const next = m.stepDown(config, maxPromptTokens);
+        meta.configChanges.push({ variant: id, seed, attempt, breaches: state.tripped, from: config, to: next });
+        writeMeta();
+        if (next === null) {
+          meta.variantStatus[id] = "not feasible on this machine";
+          if (id === args.baseline) {
+            exitCode = EXIT_BASELINE_NOT_FEASIBLE;
+            break outer;
+          }
+          meta.notFeasible.push(id);
+          break seeds;
+        }
+        config = next;
+      }
+    }
+  }
+
+  sampler.stop();
+  sampler = null;
+  meta.finishedAt = new Date().toISOString();
+  writeMeta();
+  fs.writeFileSync(
+    file("report.md"),
+    renderReport({ meta, decisionRows, allRows, variants: args.variants, halves: args.halves, metrics: m })
+  );
+
+  if (exitCode === EXIT_BASELINE_NOT_FEASIBLE) console.error(BASELINE_NOT_FEASIBLE);
+  if (exitCode === EXIT_TRUNCATED) {
+    console.error(`Some variants were truncated: ${meta.truncation.map((t) => `${t.variant} ${t.message}`).join("; ")}`);
+  }
+  console.log(`Run written to ${run.dir}`);
+  return exitCode;
+}
+
+try {
+  process.exitCode = await main();
+} catch (error) {
+  console.error(error instanceof UsageError ? error.message : error);
+  process.exitCode = 1;
+} finally {
+  cleanup();
+}

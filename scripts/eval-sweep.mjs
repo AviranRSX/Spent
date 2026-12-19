@@ -1,5 +1,5 @@
 // `npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0 | --baseline <variant>@<run-id>]
-//   [--tstar-from <run-id>] [--out <dir>]`:
+//   [--tstar-from <run-id>] [--per-class] [--out <dir>]`:
 // reads rows.jsonl from benchmark run folders, sweeps the review threshold and
 // compares every entry (variant@run-id) with its baseline. No model calls, no
 // database. Writes sweep.md and sweep.json into the first run's folder.
@@ -7,6 +7,8 @@
 // - `--baseline V1@<run-id>`: one baseline for every entry (config points).
 // - `--tstar-from <run-id>`: entries without tune rows (test-only runs) take
 //   t* from that run's tune half, matched by variant id.
+// - `--per-class`: also fit per-category review thresholds on tune (prior
+//   strength by grouped CV), apply them to test and compare with the global t*.
 import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
@@ -34,7 +36,12 @@ function parse(argv, env) {
   try {
     parsed = parseArgs({
       args: argv,
-      options: { baseline: { type: "string" }, "tstar-from": { type: "string" }, out: { type: "string" } },
+      options: {
+        baseline: { type: "string" },
+        "tstar-from": { type: "string" },
+        "per-class": { type: "boolean" },
+        out: { type: "string" },
+      },
       allowPositionals: true,
       strict: true,
     });
@@ -43,7 +50,7 @@ function parse(argv, env) {
   }
   if (parsed.positionals.length === 0) {
     throw new UsageError(
-      "Usage: npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0 | --baseline <variant>@<run-id>] [--tstar-from <run-id>] [--out <dir>]"
+      "Usage: npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0 | --baseline <variant>@<run-id>] [--tstar-from <run-id>] [--per-class] [--out <dir>]"
     );
   }
   const dataDir = env.SPENT_DATA_DIR ? path.resolve(env.SPENT_DATA_DIR) : path.resolve("data");
@@ -52,6 +59,7 @@ function parse(argv, env) {
     runs: parsed.positionals,
     baseline: parsed.values.baseline ?? "V0",
     tStarFrom: parsed.values["tstar-from"] ?? null,
+    perClass: parsed.values["per-class"] ?? false,
     out,
   };
 }
@@ -104,7 +112,7 @@ async function main() {
   const report = await import(pathToFileURL(path.join(SRC_ROOT, "lib/categorization-eval/report.ts")).href);
   let comparison;
   try {
-    comparison = report.compareRuns(runs, { baseline: args.baseline, tStarFrom });
+    comparison = report.compareRuns(runs, { baseline: args.baseline, tStarFrom, perClass: args.perClass });
   } catch (error) {
     throw new UsageError(error.message);
   }

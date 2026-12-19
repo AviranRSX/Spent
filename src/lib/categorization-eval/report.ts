@@ -10,6 +10,18 @@ import {
   sweepThreshold,
   type Summary,
 } from "./metrics";
+import {
+  chooseStrength,
+  clopperPearsonUpper,
+  fitClassPolicy,
+  policyReviews,
+  policyRowCost,
+  predictedCategory,
+  SHRINKAGE_GRID,
+  tierOf,
+  type ClassPolicy,
+  type Tier,
+} from "./class-thresholds";
 import type { RowResult } from "./types";
 
 export const PRODUCTION_T = 4;
@@ -88,6 +100,55 @@ export interface LambdaEntry {
   halves: Partial<Record<Half, { costAtT4: number; costAtTStar: number | null }>>;
 }
 
+export interface PerClassCategory {
+  category: string;
+  /** Valid rows predicted as the category (all repeats). */
+  tuneRows: number;
+  testRows: number;
+  /** On test, unweighted: share of the category's predictions that are right. */
+  accuracy: number;
+  t: number;
+  reviewRate: number;
+  silentErrors: number;
+  accepted: number;
+  /**
+   * Clopper-Pearson 95% upper bound on silent errors among accepted test
+   * rows, with counts divided by the number of repeats.
+   */
+  upper: number;
+  tier: Tier;
+}
+
+export interface PolicyKpis {
+  cost: number;
+  reviewRate: number;
+  silentErrorRate: number;
+}
+
+export interface PerClassReport {
+  m: number;
+  cvCost: Record<string, number>;
+  /** v1 t* on the same tune rows and weights. */
+  global: number;
+  byClass: Record<string, number>;
+  categories: PerClassCategory[];
+  /** Invalid or missing predictions: no category, always reviewed. */
+  invalid: { tune: number; test: number };
+  /** Global t* against the per-category policy on test; null without test rows. */
+  test: {
+    rows: number;
+    pairedRows: number;
+    global: PolicyKpis;
+    perClass: PolicyKpis;
+    /** Per-category minus global, per gold row averaged over repeats. */
+    costDiff: { meanDiff: number; low: number; high: number };
+    costLower: boolean;
+    silentNotHigher: boolean;
+    ciExcludesZero: boolean;
+    replaces: boolean;
+  } | null;
+}
+
 export interface VariantReport {
   /** The entry id: `variant@runId`, or the bare variant id for a single pool. */
   variant: string;
@@ -105,6 +166,8 @@ export interface VariantReport {
   tStar: number | null;
   halves: Partial<Record<Half, HalfReport>>;
   lambdaTable: LambdaEntry[];
+  /** Per-category thresholds; null unless requested or without tune rows. */
+  perClass: PerClassReport | null;
 }
 
 export interface Headlines {
@@ -294,7 +357,118 @@ function configsOf(rows: SweepRow[]): RunConfigLike[] {
   return [...seen.values()];
 }
 
-function variantReport(entry: Entry, lambdas: number[]): VariantReport {
+function policyKpis(rows: RowResult[], weights: number[], policy: ClassPolicy): PolicyKpis {
+  let den = 0;
+  let cost = 0;
+  let review = 0;
+  let silent = 0;
+  rows.forEach((r, i) => {
+    const w = weights[i];
+    const reviewed = policyReviews(r, policy);
+    den += w;
+    cost += w * policyRowCost(r, policy, DECISION_LAMBDA);
+    if (reviewed) review += w;
+    else if (!r.correct) silent += w;
+  });
+  return { cost: cost / den, reviewRate: review / den, silentErrorRate: silent / den };
+}
+
+function perClassCategory(
+  category: string,
+  tune: RowResult[],
+  test: RowResult[],
+  t: number,
+): PerClassCategory {
+  const mine = test.filter((r) => predictedCategory(r) === category);
+  const accepted = (tt: number) => mine.filter((r) => r.confidence > tt);
+  const acc = accepted(t);
+  const silentErrors = acc.filter((r) => !r.correct).length;
+  const pointByT = [0, 1, 2, 3, 4, 5, 6].map((tt) => {
+    const a = accepted(tt);
+    return a.length === 0 ? NaN : a.filter((r) => !r.correct).length / a.length;
+  });
+  // Repeats of one gold row are not independent, so the bound counts rows
+  // per repeat (errors and accepted divided by the number of repeats).
+  const repeats = Math.max(1, new Set(test.map((r) => r.repeat)).size);
+  const upper = clopperPearsonUpper(silentErrors / repeats, acc.length / repeats);
+  return {
+    category,
+    tuneRows: tune.filter((r) => predictedCategory(r) === category).length,
+    testRows: mine.length,
+    accuracy: mine.length === 0 ? NaN : mine.filter((r) => r.correct).length / mine.length,
+    t,
+    reviewRate: mine.length === 0 ? NaN : (mine.length - acc.length) / mine.length,
+    silentErrors,
+    accepted: acc.length,
+    upper,
+    tier: tierOf({ upper, pointByT }),
+  };
+}
+
+/**
+ * Fits the per-category policy on tune (m by grouped CV) and compares it with
+ * the global t* on test, using the same KPIs and paired bootstrap as v1.
+ */
+function perClassReport(tune: RowResult[], test: RowResult[]): PerClassReport | null {
+  if (tune.length === 0) return null;
+  const tw = weightById(tune);
+  const tuneWeights = tune.map((r) => tw.get(r.rowId) as number);
+  const opts = { lambda: DECISION_LAMBDA, r: 1 };
+  const { m, cvCost } = chooseStrength(tune, tuneWeights, { ...opts, grid: SHRINKAGE_GRID, folds: 5 });
+  const policy = fitClassPolicy(tune, tuneWeights, { ...opts, m });
+  const names = new Set<string>();
+  for (const r of [...tune, ...test]) {
+    const c = predictedCategory(r);
+    if (c !== null) names.add(c);
+  }
+  const categories = [...names]
+    .sort()
+    .map((c) => perClassCategory(c, tune, test, policy.byClass[c] ?? policy.global));
+  const invalidCount = (rs: RowResult[]) => rs.filter((r) => predictedCategory(r) === null).length;
+
+  let testReport: PerClassReport["test"] = null;
+  if (test.length > 0) {
+    const w = weightById(test);
+    const weights = test.map((r) => w.get(r.rowId) as number);
+    const globalPolicy: ClassPolicy = { global: policy.global, byClass: {}, m: Infinity };
+    const g = policyKpis(test, weights, globalPolicy);
+    const p = policyKpis(test, weights, policy);
+    const perRow = groupBy(test, (r) => String(r.rowId));
+    const ids = [...perRow.keys()];
+    const mean = (rs: RowResult[], pol: ClassPolicy) =>
+      rs.reduce((s, r) => s + policyRowCost(r, pol, DECISION_LAMBDA), 0) / rs.length;
+    const costDiff = pairedBootstrap(
+      ids.map((id) => mean(perRow.get(id) as RowResult[], policy)),
+      ids.map((id) => mean(perRow.get(id) as RowResult[], globalPolicy)),
+      ids.map((id) => w.get(Number(id)) as number),
+    );
+    const costLower = p.cost < g.cost - TOLERANCE;
+    const silentNotHigher = p.silentErrorRate <= g.silentErrorRate + TOLERANCE;
+    const ciExcludesZero = costDiff.high < 0;
+    testReport = {
+      rows: test.length,
+      pairedRows: ids.length,
+      global: g,
+      perClass: p,
+      costDiff,
+      costLower,
+      silentNotHigher,
+      ciExcludesZero,
+      replaces: costLower && silentNotHigher && ciExcludesZero,
+    };
+  }
+  return {
+    m,
+    cvCost,
+    global: policy.global,
+    byClass: policy.byClass,
+    categories,
+    invalid: { tune: invalidCount(tune), test: invalidCount(test) },
+    test: testReport,
+  };
+}
+
+function variantReport(entry: Entry, lambdas: number[], perClass = false): VariantReport {
   const variant = entry.id;
   const all = entry.rows;
   const decision = all.filter((r) => !isExcluded(r));
@@ -381,6 +555,12 @@ function variantReport(entry: Entry, lambdas: number[]): VariantReport {
     tStar,
     halves,
     lambdaTable,
+    perClass: perClass
+      ? perClassReport(
+          tStarRows.filter((r) => r.half === "tune"),
+          decision.filter((r) => r.half === "test"),
+        )
+      : null,
   };
 }
 
@@ -525,9 +705,10 @@ function buildComparison(
   baselineMode: "per-run" | "global",
   tStarFrom: string | null,
   lambdas: number[],
+  perClass = false,
 ): Comparison {
   const variants: Record<string, VariantReport> = {};
-  for (const e of entries) variants[e.id] = variantReport(e, lambdas);
+  for (const e of entries) variants[e.id] = variantReport(e, lambdas, perClass);
   const byId = new Map(entries.map((e) => [e.id, e]));
   const isBaseline = (e: Entry) => (baselineMode === "global" ? e.id === baseline : e.variantId === baseline);
   const comparisons = entries
@@ -590,10 +771,12 @@ export function compareVariants(
  *   paired by row id and repeat (for config points across runs).
  * - `tStarFrom`: entries without tune rows take t* from that run's tune rows
  *   for the same variant id. Without it they have no t* and cannot win.
+ * - `perClass`: also fit per-category thresholds on the tune rows t* comes
+ *   from and compare them with the global t* on test.
  */
 export function compareRuns(
   runs: RunInput[],
-  opts: { baseline: string; tStarFrom?: RunInput | null; lambdas?: number[] },
+  opts: { baseline: string; tStarFrom?: RunInput | null; lambdas?: number[]; perClass?: boolean },
 ): Comparison {
   const lambdas = opts.lambdas ?? [3, 10, 30];
   const baselineMode = opts.baseline.includes("@") ? "global" : "per-run";
@@ -623,7 +806,14 @@ export function compareRuns(
   if (baselineMode === "per-run" && !entries.some((e) => e.variantId === opts.baseline)) {
     throw new Error(`baseline ${opts.baseline} has no rows in any run; entries: ${ids.join(", ") || "none"}`);
   }
-  return buildComparison(entries, opts.baseline, baselineMode, opts.tStarFrom?.runId ?? null, lambdas);
+  return buildComparison(
+    entries,
+    opts.baseline,
+    baselineMode,
+    opts.tStarFrom?.runId ?? null,
+    lambdas,
+    opts.perClass ?? false,
+  );
 }
 
 // ---------- markdown ----------
@@ -675,6 +865,68 @@ const KPI_HEADER = [
   "AUROC",
   "Invalid rate",
 ];
+
+const mText = (m: number) => (m === Infinity ? "infinity" : String(m));
+const pct = (x: number) => (Number.isFinite(x) ? `${(100 * x).toFixed(1)}%` : "n/a");
+
+function renderPerClass(variants: VariantReport[]): string[] {
+  const withPolicy = variants.filter((v) => v.perClass !== null);
+  if (withPolicy.length === 0) return [];
+  const lines = [
+    "## Per-category thresholds",
+    "",
+    "A row predicted as category c with confidence k is reviewed when k <= t_c; an invalid or missing prediction is always reviewed. t_c minimizes the expected lambda-10 cost under an empirical-Bayes posterior error rate per (category, confidence) cell, shrunk toward the pooled rate with strength m chosen by 5-fold cross-validation grouped by description on tune. Cells weight card rows by their sampling weights normalized to the card share.",
+    "Category columns are on test, unweighted, keyed by the predicted category: accuracy is the share of its predictions that are right; Upper is the Clopper-Pearson 95% upper bound on the silent-error rate among accepted rows, with counts divided by the number of repeats (repeats of a row are not independent). Tiers: reliable (upper bound below 5%), unreliable (silent-error rate above 10% at every t_c < 7), else normal.",
+    "The per-category policy replaces the global t* only if, on test, it lowers the category-balanced cost, does not raise the silent error rate, and the paired bootstrap 95% interval of the cost difference lies below zero.",
+    "",
+  ];
+  for (const v of withPolicy) {
+    const p = v.perClass as PerClassReport;
+    lines.push(
+      `### ${v.label}: m = ${mText(p.m)}, global t* = ${p.global}`,
+      "",
+      `Cross-validated tune cost by m: ${SHRINKAGE_GRID.map((m) => `${mText(m)} ${fmt(p.cvCost[String(m)])}`).join(", ")}.`,
+      "",
+      ...table(
+        ["Category", "Tune rows", "Test rows", "Accuracy", "t_c", "Review rate", "Silent errors", "Upper", "Tier"],
+        p.categories.map((x) => [
+          x.category,
+          String(x.tuneRows),
+          String(x.testRows),
+          pct(x.accuracy),
+          String(x.t),
+          pct(x.reviewRate),
+          `${x.silentErrors} of ${x.accepted}`,
+          pct(x.upper),
+          x.tier,
+        ]),
+      ),
+      "",
+      `Invalid or missing predictions (always reviewed): tune ${p.invalid.tune}, test ${p.invalid.test}.`,
+      "",
+    );
+    const t = p.test;
+    if (t === null) {
+      lines.push("No test rows: the policy is not evaluated.", "");
+      continue;
+    }
+    lines.push(
+      ...table(
+        ["Policy", "Cost", "Review rate", "Silent error rate"],
+        [
+          [`global t* = ${p.global}`, fmt(t.global.cost), fmt(t.global.reviewRate), fmt(t.global.silentErrorRate)],
+          ["per-category", fmt(t.perClass.cost), fmt(t.perClass.reviewRate), fmt(t.perClass.silentErrorRate)],
+        ],
+      ),
+      "",
+      `Cost difference (per-category minus global) over ${t.pairedRows} gold rows: ${fmt(t.costDiff.meanDiff)} [${fmt(t.costDiff.low)}, ${fmt(t.costDiff.high)}]. Cost lower: ${t.costLower ? "yes" : "no"}; silent error rate not higher: ${t.silentNotHigher ? "yes" : "no"}; interval below zero: ${t.ciExcludesZero ? "yes" : "no"}.`,
+      "",
+      `Decision: ${t.replaces ? "the per-category policy replaces the global t*." : "the global t* stays."}`,
+      "",
+    );
+  }
+  return lines;
+}
 
 export function renderComparison(c: Comparison): string {
   const variants = Object.values(c.variants);
@@ -847,6 +1099,8 @@ export function renderComparison(c: Comparison): string {
     ),
     "",
   );
+
+  lines.push(...renderPerClass(variants));
 
   lines.push(
     "## Comparison",

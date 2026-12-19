@@ -417,6 +417,7 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
           source: row.source === "card" ? "card" : "bank",
           weight: row.weight ?? 1,
           predicted: s.predicted,
+          predictedScored: s.predicted === null ? null : scoreLabel(s.predicted),
           confidence: s.confidence,
           agreement: s.agreement,
           statedConfidence: s.statedConfidence,

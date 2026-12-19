@@ -24,6 +24,11 @@ export interface RowResult {
    */
   weight?: number;
   predicted: string | null;
+  /**
+   * The prediction scored against goldScored: a trip version maps to its
+   * everyday category. Absent in older rows; read it as `predictedScored ?? predicted`.
+   */
+  predictedScored?: string | null;
   confidence: number;
   agreement: number | null;
   statedConfidence: number | null;

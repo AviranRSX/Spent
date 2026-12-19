@@ -247,6 +247,54 @@ test("loader applies the gold query", () => {
   assert.deepEqual(none, { rows: [], excludedNaturalTransfer: 0 });
 });
 
+test("loadGoldSet loads an explicit id list with weights", () => {
+  const env = seedWorkspace("IdListWs");
+  const other = seedWorkspace("IdListOtherWs");
+  const bank1 = insertTxn(env, { description: "Bank shop one", amount: -30, category: "Groceries" });
+  insertTxn(env, { description: "Bank shop two", amount: -31, category: "Groceries", provider: LEUMI });
+  const card1 = insertTxn(env, { description: "Card shop one", amount: -12, category: "Groceries", provider: "max_bill" });
+  insertTxn(env, { description: "Card shop two", amount: -13, category: "Restaurants", provider: "max_bill" });
+  // After `until` and a refund: an explicit id list skips the date filter.
+  const card3 = insertTxn(env, { description: "Card shop three", amount: 14, kind: "expense", category: "Restaurants", provider: "cal_bill", date: "2026-12-15" });
+  const pendingCard = insertTxn(env, { description: "Card pending", amount: -15, category: "Groceries", provider: "max_bill", status: "pending" });
+  const uncategorizedCard = insertTxn(env, { description: "Card uncategorized", amount: -16, provider: "max_bill" });
+  const otherCard = insertTxn(other, { description: "Other card shop", amount: -17, category: "Groceries", provider: "max_bill" });
+
+  const meta = new Map([
+    [card1, { weight: 2.5, stratum: "s1" }],
+    [card3, { weight: 8, stratum: "s2" }],
+  ]);
+  const { rows } = loadGoldSet({
+    workspaceId: env.ws,
+    until: "2026-11-29",
+    providers: [HAPOALIM],
+    excludeIds: [],
+    ids: [card1, card3, pendingCard, uncategorizedCard, otherCard],
+    meta,
+  });
+  assert.deepEqual(
+    rows.map((r) => r.id),
+    [card1, card3]
+  );
+  assert.ok(rows.every((r) => r.source === "card"));
+  assert.deepEqual(
+    rows.map((r) => [r.weight, r.stratum]),
+    [
+      [2.5, "s1"],
+      [8, "s2"],
+    ]
+  );
+
+  const excluded = loadGoldSet({ workspaceId: env.ws, until: "2026-11-29", providers: [], excludeIds: [card1], ids: [card1, card3], meta });
+  assert.deepEqual(excluded.rows.map((r) => r.id), [card3]);
+  assert.deepEqual(loadGoldSet({ workspaceId: env.ws, until: "2026-11-29", providers: [HAPOALIM], excludeIds: [], ids: [] }).rows, []);
+
+  const bank = loadGoldSet({ workspaceId: env.ws, until: "2026-11-29", providers: [HAPOALIM, LEUMI], excludeIds: [] });
+  assert.equal(bank.rows.length, 2);
+  assert.ok(bank.rows.some((r) => r.id === bank1));
+  assert.ok(bank.rows.every((r) => r.source === "bank" && r.weight === 1 && r.stratum === null));
+});
+
 // ---------- runner ----------
 
 test("baseline categories match production", async () => {

@@ -163,7 +163,7 @@ function seed() {
   const add = (description, amount, category, provider = "hapoalim_bank_account", date = null) => {
     n += 1;
     const day = date ?? `2026-0${1 + (n % 9)}-${String(1 + (n % 27)).padStart(2, "0")}`;
-    insertTxn.run(
+    return Number(insertTxn.run(
       ws,
       day,
       day,
@@ -173,11 +173,11 @@ function seed() {
       provider,
       syncRun,
       `eval-cli-hash-${n}`,
-      amount > 0 ? "income" : "expense",
+      amount > 0 && provider !== "max_bill" ? "income" : "expense",
       cats[category]
-    );
+    ).lastInsertRowid);
   };
-  for (let i = 0; i < 4; i++) add("Synthetic Market A", -50 - i, "Groceries");
+  for (let i = 0; i < 4; i++) bankIds.push(add("Synthetic Market A", -50 - i, "Groceries"));
   for (let i = 0; i < 3; i++) add("Synthetic Market B", -40 - i, "Groceries");
   for (let i = 0; i < 3; i++) add("Synthetic Diner", -80 - i, "Restaurants");
   for (let i = 0; i < 2; i++) add("Synthetic Bistro", -70 - i, "Restaurants");
@@ -185,6 +185,10 @@ function seed() {
   for (let i = 0; i < 4; i++) add("Synthetic Employer Pay", 9000 + i, "Salary");
   // Out of the gold set: after --until.
   add("Synthetic Market A", -55, "Groceries", "hapoalim_bank_account", "2026-12-15");
+  // Card rows: outside the v1 gold set (bank providers only); --gold v2 loads
+  // them by id from card-gold/sample.json. One is dated after --until.
+  for (let i = 0; i < 4; i++) cardIds.push(add(`Synthetic Card Shop ${i}`, -20 - i, "Groceries", "max_bill"));
+  cardIds.push(add("Synthetic Card Late", -25, "Restaurants", "max_bill", "2026-12-10"));
 
   setGlobalSetting("ai_provider", "ollama");
   setGlobalSetting("ai_ollama_url", ollamaUrl);
@@ -192,6 +196,8 @@ function seed() {
   return 20;
 }
 
+const bankIds = [];
+const cardIds = [];
 const GOLD_COUNT = seed();
 globalThis._db.close();
 globalThis._db = undefined;
@@ -468,6 +474,66 @@ test("leumi file adds its notes to the gold rows and the prompt", async () => {
     .map((l) => JSON.parse(l))
     .filter((p) => p.type === "user" && p.variant === "V1");
   assert.ok(v1Prompts.some((p) => p.userPrompt.includes("Synthetic note one")));
+});
+
+test("--gold v2 merges bank rows and the card sample minus both exclusion lists", async () => {
+  mode = "ok";
+  const out = tempDir("spent-eval-cli-out-");
+  const writeOut = (rel, value) => {
+    mkdirSync(path.dirname(path.join(out, rel)), { recursive: true });
+    writeFileSync(path.join(out, rel), JSON.stringify(value));
+  };
+  // Four sampled card rows (one after --until, which v2 still loads by id);
+  // one is excluded by the card list. One bank row is excluded by the bank list.
+  const sampled = [cardIds[0], cardIds[1], cardIds[2], cardIds[4]];
+  writeOut("card-gold/sample.json", {
+    rows: Object.fromEntries(sampled.map((id, i) => [id, { weight: 2 + i, stratum: `s${i % 2}`, extra: "ignored" }])),
+  });
+  writeOut("card-gold/exclusions.json", { ids: [cardIds[1]], tripId: 9, added: [] });
+  writeOut("gold-exclusions.json", { ids: [bankIds[0]] });
+
+  const result = await runCli(["--gold", "v2", "--variant", "V0", "--runs", "1", "--out", out]);
+  assert.equal(result.code, 0, result.stderr);
+  assertSourceUntouchedAndCopyGone(result);
+  const runDir = path.join(out, "runs", runDirs(out)[0]);
+  const gold = readJson(path.join(runDir, "gold.json"));
+  assert.equal(gold.length, GOLD_COUNT - 1 + 3);
+  const cards = gold.filter((g) => g.source === "card");
+  assert.deepEqual(
+    cards.map((g) => g.id).sort((a, b) => a - b),
+    [cardIds[0], cardIds[2], cardIds[4]]
+  );
+  assert.deepEqual(
+    cards.sort((a, b) => a.id - b.id).map((g) => [g.weight, g.stratum]),
+    [
+      [2, "s0"],
+      [4, "s0"],
+      [5, "s1"],
+    ]
+  );
+  assert.ok(gold.filter((g) => g.source === "bank").every((g) => g.weight === 1 && g.stratum === null));
+  assert.ok(!gold.some((g) => g.id === bankIds[0]));
+  const meta = readJson(path.join(runDir, "meta.json"));
+  assert.equal(meta.args.gold, "v2");
+  assert.equal(meta.excluded.cardExclusionList, 1);
+
+  // v1 (the default) ignores the card sample.
+  const v1 = await runCli(["--variant", "V0", "--runs", "1", "--out", out]);
+  assert.equal(v1.code, 0, v1.stderr);
+  const v1Dir = path.join(out, "runs", runDirs(out).find((d) => !runDir.endsWith(d)));
+  assert.ok(readJson(path.join(v1Dir, "gold.json")).every((g) => g.source === "bank"));
+});
+
+test("--gold v2 without the card sample is a usage error naming the file", async () => {
+  const out = tempDir("spent-eval-cli-out-");
+  const result = await runCli(["--gold", "v2", "--variant", "V0", "--out", out]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /card-gold[\\/]sample\.json/);
+  assertSourceUntouchedAndCopyGone(result);
+
+  const bad = await runCli(["--gold", "v3", "--variant", "V0", "--out", out]);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /--gold must be v1 or v2/);
 });
 
 test("refuses an output folder git tracks", async () => {

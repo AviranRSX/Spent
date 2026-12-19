@@ -12,6 +12,7 @@ export class UsageError extends Error {}
 
 const DEFAULTS = {
   baseline: "V0",
+  gold: "v1",
   halves: "tune",
   runs: "3",
   "batch-size": "50",
@@ -41,6 +42,7 @@ export function parseCliArgs(argv, env = process.env) {
       args: argv,
       options: {
         variant: { type: "string", multiple: true },
+        gold: { type: "string" },
         baseline: { type: "string" },
         halves: { type: "string" },
         runs: { type: "string" },
@@ -74,6 +76,7 @@ export function parseCliArgs(argv, env = process.env) {
   if (halves.length === 0 || halves.some((h) => h !== "tune" && h !== "test")) {
     throw new UsageError("--halves must be tune, test or tune,test");
   }
+  if (v.gold !== "v1" && v.gold !== "v2") throw new UsageError("--gold must be v1 or v2");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v.until)) throw new UsageError("--until must be YYYY-MM-DD");
   const vramFraction = Number(v["vram-fraction"]);
   const minFreeRamMb = Number(v["min-free-ram-mb"]);
@@ -86,6 +89,7 @@ export function parseCliArgs(argv, env = process.env) {
   return {
     variants,
     baseline,
+    gold: v.gold,
     halves: [...new Set(halves)],
     runs: positiveInt("runs", v.runs),
     batchSize: positiveInt("batch-size", v["batch-size"]),
@@ -99,6 +103,8 @@ export function parseCliArgs(argv, env = process.env) {
     ollamaUrl: v["ollama-url"] ?? null,
     out,
     excludeFile: path.resolve(v["exclude-file"] ?? path.join(out, "gold-exclusions.json")),
+    cardSampleFile: path.join(out, "card-gold", "sample.json"),
+    cardExcludeFile: path.join(out, "card-gold", "exclusions.json"),
     conventionsFile: path.resolve(v["conventions-file"] ?? path.join(out, "conventions.json")),
     db: path.resolve(v.db ?? path.join(dataDir, "spent.db")),
     tmpDir: path.resolve(v["tmp-dir"] ?? os.tmpdir()),
@@ -279,6 +285,35 @@ export function makeRunDir(runsRoot, variants, now = new Date()) {
 
 export function readJsonIfExists(file) {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : undefined;
+}
+
+/** Ids of an exclusion file: `{ "ids": number[] }` or a bare array; a missing file is none. */
+export function readExclusionIds(file) {
+  const raw = readJsonIfExists(file);
+  return { ids: Array.isArray(raw) ? raw : (raw?.ids ?? []), missing: raw === undefined };
+}
+
+/**
+ * The card gold sample, `{ "rows": { "<rowId>": { "weight", "stratum", ... } } }`.
+ * Extra fields are ignored. Returns the ids and a Map id -> { weight, stratum }.
+ */
+export function readCardSample(file) {
+  const raw = readJsonIfExists(file);
+  if (raw === undefined) throw new UsageError(`--gold v2 needs the card sample: ${file} not found`);
+  if (!raw || typeof raw.rows !== "object" || Array.isArray(raw.rows)) {
+    throw new UsageError(`${file}: expected an object with a "rows" map keyed by row id`);
+  }
+  const meta = new Map();
+  for (const [key, row] of Object.entries(raw.rows)) {
+    const id = Number(key);
+    if (!Number.isSafeInteger(id) || id < 1) throw new UsageError(`${file}: row id ${key} is not a positive integer`);
+    const weight = row?.weight;
+    if (typeof weight !== "number" || !Number.isFinite(weight) || weight <= 0) {
+      throw new UsageError(`${file}: row ${key} needs a positive numeric weight`);
+    }
+    meta.set(id, { weight, stratum: row.stratum == null ? null : String(row.stratum) });
+  }
+  return { ids: [...meta.keys()], meta };
 }
 
 // ---------- report.md ----------

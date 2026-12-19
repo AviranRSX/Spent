@@ -23,6 +23,8 @@ import {
   makeRunDir,
   outIsSafe,
   parseCliArgs,
+  readCardSample,
+  readExclusionIds,
   readJsonIfExists,
   leumiGoldCounts,
   removeTempCopy,
@@ -203,6 +205,20 @@ async function attachLeumiInfo(args, m, workspaceId, rows) {
   };
 }
 
+// v1: completed bank rows up to --until. v2 adds the card sample by id, with
+// its sampling weights; both exclusion lists apply to both parts.
+function loadGold(args, m, workspaceId, excludeIds) {
+  const bank = m.loadGoldSet({ workspaceId, until: args.until, providers: PROVIDERS, excludeIds });
+  if (args.gold !== "v2") return bank;
+  const sample = readCardSample(args.cardSampleFile);
+  const card = m.loadGoldSet({ workspaceId, until: args.until, providers: [], excludeIds, ids: sample.ids, meta: sample.meta });
+  const seen = new Set(bank.rows.map((r) => r.id));
+  return {
+    rows: [...bank.rows, ...card.rows.filter((r) => !seen.has(r.id))].sort((a, b) => a.id - b.id),
+    excludedNaturalTransfer: bank.excludedNaturalTransfer + card.excludedNaturalTransfer,
+  };
+}
+
 function loadSplit(args, m, rows) {
   const file = path.join(args.out, "split.json");
   const existing = args.resplit ? undefined : readJsonIfExists(file);
@@ -270,9 +286,10 @@ async function main() {
   }
   const ai = await buildProvider(args, m);
 
-  const exclusionsRaw = readJsonIfExists(args.excludeFile);
-  const excludeIds = Array.isArray(exclusionsRaw) ? exclusionsRaw : (exclusionsRaw?.ids ?? []);
-  const gold = m.loadGoldSet({ workspaceId: workspace.id, until: args.until, providers: PROVIDERS, excludeIds });
+  const exclusions = readExclusionIds(args.excludeFile);
+  const excludeIds = exclusions.ids;
+  const cardExclusions = args.gold === "v2" ? readExclusionIds(args.cardExcludeFile) : null;
+  const gold = loadGold(args, m, workspace.id, [...excludeIds, ...(cardExclusions?.ids ?? [])]);
   const leumi = args.leumiFile ? await attachLeumiInfo(args, m, workspace.id, gold.rows) : null;
   const half = loadSplit(args, m, gold.rows);
 
@@ -298,7 +315,11 @@ async function main() {
     gold: goldStats(gold.rows, half, m),
     excluded: {
       exclusionList: excludeIds.length,
-      exclusionsFileMissing: exclusionsRaw === undefined,
+      exclusionsFileMissing: exclusions.missing,
+      ...(cardExclusions && {
+        cardExclusionList: cardExclusions.ids.length,
+        cardExclusionsFileMissing: cardExclusions.missing,
+      }),
       naturalTransfer: gold.excludedNaturalTransfer,
     },
     leumi,

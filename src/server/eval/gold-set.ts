@@ -1,5 +1,6 @@
 import "server-only";
 
+import { getTransactionSourceType } from "../../lib/transaction-source-types";
 import { getDb } from "../db/index";
 import { normalizeMerchant } from "../lib/merchant-normalization";
 import { detectKind } from "../lib/transfers";
@@ -19,6 +20,16 @@ export interface GoldRow {
   categorySource: "ai" | "user";
   normalizedDescription: string;
   details: string | null;
+  /** Card by provider (`getTransactionSourceType`); any other provider is bank. */
+  source: "bank" | "card";
+  /** Sampling weight (1 / inclusion probability): 1 unless `meta` gives one. */
+  weight: number;
+  stratum: string | null;
+}
+
+export interface GoldRowMeta {
+  weight: number;
+  stratum: string;
 }
 
 interface GoldQueryRow {
@@ -38,9 +49,11 @@ interface GoldQueryRow {
  * Read-only load of the labeled rows the benchmark scores against: completed,
  * categorized, non-transfer rows of the listed providers up to `until`
  * (inclusive, compared on the first 10 characters of `date` so a stored
- * timestamp still counts on its day). Rows whose natural kind is `transfer`
- * are left out and counted. `category_source` is 'ai' or 'user' by schema;
- * anything other than 'ai' (including NULL) counts as 'user'.
+ * timestamp still counts on its day). With `ids`, exactly those rows load
+ * instead, with no provider or date filter (the card sample is chosen by id).
+ * Rows whose natural kind is `transfer` are left out and counted.
+ * `category_source` is 'ai' or 'user' by schema; anything other than 'ai'
+ * (including NULL) counts as 'user'.
  */
 export function loadGoldSet(opts: {
   workspaceId: number;
@@ -48,10 +61,22 @@ export function loadGoldSet(opts: {
   providers: string[];
   excludeIds: number[];
   leumiInfo?: Map<number, string>;
+  ids?: number[];
+  meta?: Map<number, GoldRowMeta>;
 }): { rows: GoldRow[]; excludedNaturalTransfer: number } {
-  if (opts.providers.length === 0) return { rows: [], excludedNaturalTransfer: 0 };
+  const byIds = opts.ids !== undefined;
+  if (byIds ? opts.ids!.length === 0 : opts.providers.length === 0) {
+    return { rows: [], excludedNaturalTransfer: 0 };
+  }
 
-  const placeholders = opts.providers.map(() => "?").join(", ");
+  // json_each keeps a long id list clear of SQLite's bound-parameter limit.
+  const filter = byIds
+    ? { sql: "AND t.id IN (SELECT value FROM json_each(?))", params: [JSON.stringify(opts.ids)] }
+    : {
+        sql: `AND substr(t.date, 1, 10) <= ?
+          AND t.provider IN (${opts.providers.map(() => "?").join(", ")})`,
+        params: [opts.until, ...opts.providers],
+      };
   const found = getDb()
     .prepare(
       `SELECT t.id, t.provider, t.date, t.description, t.memo,
@@ -64,11 +89,10 @@ export function loadGoldSet(opts: {
           AND t.category_id IS NOT NULL
           AND t.kind != 'transfer'
           AND t.status = 'completed'
-          AND substr(t.date, 1, 10) <= ?
-          AND t.provider IN (${placeholders})
+          ${filter.sql}
         ORDER BY t.id`
     )
-    .all(opts.workspaceId, opts.until, ...opts.providers) as GoldQueryRow[];
+    .all(opts.workspaceId, ...filter.params) as GoldQueryRow[];
 
   const excluded = new Set(opts.excludeIds);
   const rows: GoldRow[] = [];
@@ -94,6 +118,9 @@ export function loadGoldSet(opts: {
       categorySource: row.categorySource === "ai" ? "ai" : "user",
       normalizedDescription: normalizeMerchant(row.description),
       details: opts.leumiInfo?.get(row.id) ?? null,
+      source: getTransactionSourceType(row.provider) === "card" ? "card" : "bank",
+      weight: opts.meta?.get(row.id)?.weight ?? 1,
+      stratum: opts.meta?.get(row.id)?.stratum ?? null,
     });
   }
   return { rows, excludedNaturalTransfer };

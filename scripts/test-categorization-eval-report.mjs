@@ -125,6 +125,39 @@ test("wins requires both headlines lower, and a clear win passes", () => {
   assert.match(md, /\| V2 \|.*\| yes \|/);
 });
 
+test("bootstrap and McNemar work over gold rows: identical repeats leave them unchanged", () => {
+  // Baseline: 90 right and 10 wrong at c = 7. V1: same, wrong rows at c = 4.
+  const make = (variant, wrong, repeat) =>
+    rowsFor(variant, "tune", [[90, true, 7], [10, false, wrong]], 1, { repeat, seed: repeat });
+  const once = compareVariants([...make("V0", 7, 1), ...make("V1", 4, 1)], "V0").comparisons[0];
+  const thrice = compareVariants(
+    [1, 2, 3].flatMap((rep) => [...make("V0", 7, rep), ...make("V1", 4, rep)]),
+    "V0"
+  ).comparisons[0];
+  assert.equal(thrice.pairs, 300);
+  assert.equal(thrice.pairedRows, 100);
+  assert.deepEqual(thrice.costDiff, once.costDiff);
+  assert.deepEqual(thrice.mcnemar, once.mcnemar);
+});
+
+test("per-row McNemar uses majority correctness over common repeats, a tie counts as wrong", () => {
+  // Row 1: variant right in 2 of 2 repeats, baseline right in 1 of 2 (tie, wrong) -> b = 1.
+  // Row 2: variant right in 1 of 3, baseline right in 2 of 3 -> c = 1.
+  const rows = [];
+  const add = (variant, rowId, repeat, correct) =>
+    rows.push(row({ variant, rowId, repeat, seed: repeat, correct, predicted: correct ? "Groceries" : "Restaurants" }));
+  add("V0", 1, 1, true); add("V0", 1, 2, false);
+  add("V1", 1, 1, true); add("V1", 1, 2, true);
+  for (const [rep, v, b] of [[1, true, true], [2, false, true], [3, false, false]]) {
+    add("V0", 2, rep, b);
+    add("V1", 2, rep, v);
+  }
+  const cmp = compareVariants(rows, "V0").comparisons[0];
+  assert.equal(cmp.pairedRows, 2);
+  assert.equal(cmp.mcnemar.b, 1);
+  assert.equal(cmp.mcnemar.c, 1);
+});
+
 test("rows missing a pair are dropped and counted", () => {
   const rows = [
     ...rowsFor("V0", "tune", [[10, true, 7]], 1),

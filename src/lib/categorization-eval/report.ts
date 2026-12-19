@@ -80,11 +80,19 @@ export interface PairedComparison {
   tBaseline: number;
   tStarVariant: number | null;
   tStarBaseline: number | null;
+  /** (row id, repeat) pairs present on both sides. */
   pairs: number;
+  /** (row id, repeat) results present on one side only. */
   droppedPairs: number;
+  /** Distinct gold rows with at least one common repeat: the bootstrap and McNemar units. */
+  pairedRows: number;
   variantKpis: Headlines | null;
   baselineKpis: Headlines | null;
-  /** Weighted mean of variant minus baseline per-row cost, with a 95% bootstrap interval. */
+  /**
+   * Weighted mean over gold rows of the variant minus baseline cost (each
+   * side's cost averaged over the common repeats), with a 95% bootstrap
+   * interval that resamples gold rows, not repeats.
+   */
   costDiff: { meanDiff: number; low: number; high: number } | null;
   mcnemar: { b: number; c: number; pValue: number } | null;
   costLower: boolean;
@@ -283,6 +291,7 @@ function compareOne(
     tStarBaseline,
     pairs: 0,
     droppedPairs: 0,
+    pairedRows: 0,
     variantKpis: null,
     baselineKpis: null,
     costDiff: null,
@@ -311,12 +320,28 @@ function compareOne(
   const weights = bp.map((r) => w.get(r.rowId) as number);
   const variantKpis = headlines(vp, weights, tVariant);
   const baselineKpis = headlines(bp, weights, tBaseline);
+  // Repeats of one gold row are not independent samples, so the bootstrap and
+  // McNemar work per gold row: cost is averaged over the common repeats, and
+  // correctness is the majority over them (a tie counts as wrong).
+  const perRow = new Map<number, { v: RowResult[]; b: RowResult[] }>();
+  keys.forEach((_, i) => {
+    const id = bp[i].rowId;
+    if (!perRow.has(id)) perRow.set(id, { v: [], b: [] });
+    const entry = perRow.get(id) as { v: RowResult[]; b: RowResult[] };
+    entry.v.push(vp[i]);
+    entry.b.push(bp[i]);
+  });
+  const rowIds = [...perRow.keys()];
+  const meanCost = (rs: RowResult[], t: number) =>
+    rs.reduce((sum, r) => sum + rowCost(r, t, DECISION_LAMBDA), 0) / rs.length;
+  const majority = (rs: RowResult[]) => 2 * rs.filter(effCorrect).length > rs.length;
+  const groups = rowIds.map((id) => perRow.get(id) as { v: RowResult[]; b: RowResult[] });
   const costDiff = pairedBootstrap(
-    vp.map((r) => rowCost(r, tVariant, DECISION_LAMBDA)),
-    bp.map((r) => rowCost(r, tBaseline, DECISION_LAMBDA)),
-    weights,
+    groups.map((g) => meanCost(g.v, tVariant)),
+    groups.map((g) => meanCost(g.b, tBaseline)),
+    rowIds.map((id) => w.get(id) as number),
   );
-  const mcnemar = mcnemarExact(vp.map(effCorrect), bp.map(effCorrect));
+  const mcnemar = mcnemarExact(groups.map((g) => majority(g.v)), groups.map((g) => majority(g.b)));
   const costLower = variantKpis.cost < baselineKpis.cost - TOLERANCE;
   const brierLower = variantKpis.brier < baselineKpis.brier - TOLERANCE;
   const silentNotHigher = variantKpis.silentErrorRate <= baselineKpis.silentErrorRate + TOLERANCE;
@@ -326,6 +351,7 @@ function compareOne(
     ...base,
     pairs: keys.length,
     droppedPairs: dropped,
+    pairedRows: rowIds.length,
     variantKpis,
     baselineKpis,
     costDiff,
@@ -556,7 +582,8 @@ export function renderComparison(c: Comparison): string {
   lines.push(
     `## Comparison against ${c.baseline}`,
     "",
-    "Each side at its own tune t*. Rows are paired by row id and repeat; a row present on one side only is dropped and counted. Cost difference is variant minus baseline (negative is better), with a paired bootstrap 95% interval. McNemar on correctness is a cross-check.",
+    "Each side at its own tune t*. Results are paired by row id and repeat; a result present on one side only is dropped. This table uses the paired results only, so its cost, Brier and silent error rate can differ from the KPI table above; the Pairs column gives the paired results, the distinct gold rows and the dropped results per variant.",
+    "Cost difference is variant minus baseline (negative is better). The paired bootstrap 95% interval resamples gold rows, not repeats: each row's cost is averaged over the repeats both sides have, and the row keeps its category-balanced weight. McNemar is a cross-check on per-row correctness, the majority over the common repeats (a tie counts as wrong).",
     "A variant wins when cost and Brier are both lower, the silent error rate is not higher, and the interval lies below zero. The spec's \"if the two headlines disagree, cost decides\" is reported as information only: a win needs both.",
     "",
   );
@@ -569,7 +596,7 @@ export function renderComparison(c: Comparison): string {
           "Variant",
           "Half",
           "t* (variant / baseline)",
-          "Pairs (dropped)",
+          "Pairs (rows, dropped)",
           "Cost (variant / baseline)",
           "Brier (variant / baseline)",
           "Silent error rate (variant / baseline)",
@@ -582,7 +609,7 @@ export function renderComparison(c: Comparison): string {
           x.variant,
           x.half ?? "n/a",
           `${tStarText(x.tStarVariant)} / ${tStarText(x.tStarBaseline)}`,
-          `${x.pairs} (${x.droppedPairs})`,
+          `${x.pairs} (${x.pairedRows} rows, ${x.droppedPairs} dropped)`,
           `${fmt(x.variantKpis?.cost)} / ${fmt(x.baselineKpis?.cost)}`,
           `${fmt(x.variantKpis?.brier)} / ${fmt(x.baselineKpis?.brier)}`,
           `${fmt(x.variantKpis?.silentErrorRate)} / ${fmt(x.baselineKpis?.silentErrorRate)}`,

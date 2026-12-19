@@ -988,7 +988,7 @@ test("confirming a trip moves its members to trip versions", () => {
   assert.deepEqual(remapTripVersions(ws.id), { moved: 0 });
   assert.equal(row(aiMember).cat, restaurants);
 
-  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }));
+  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }), { tripId: () => trip.id });
   assert.deepEqual(row(aiMember), { cat: tripRestaurants, source: "ai", conf: 3, review: 1, decidedAt: null });
   assert.deepEqual(row(userMember), {
     cat: tripRestaurants, source: "user", conf: null, review: 0, decidedAt: "2026-08-20T00:00:00.000Z",
@@ -1002,7 +1002,7 @@ test("confirming a trip moves its members to trip versions", () => {
 
   // Moving the dates away takes the rows back to the everyday category.
   runTripWrite(ws.id, () =>
-    tripsQueries.updateTrip(ws.id, trip.id, { startDate: "2026-11-01", endDate: "2026-11-04" })
+    tripsQueries.updateTrip(ws.id, trip.id, { startDate: "2026-11-01", endDate: "2026-11-04" }), { tripId: () => trip.id }
   );
   assert.equal(row(aiMember).cat, restaurants);
   assert.equal(row(userMember).cat, restaurants);
@@ -1018,15 +1018,16 @@ test("deleting a trip moves them back", () => {
   assert.deepEqual(remapTripVersions(ws.id), { moved: 1 });
   assert.equal(row(member).cat, tripRestaurants);
 
-  // A write that changed nothing skips the re-map: the stray row stays put.
-  const [stray] = seedTransactions(db, ws.id, [
-    { date: "2026-09-15", currency: "ILS", chargedAmount: -18, description: "Synthetic Stray", categoryId: tripRestaurants },
-  ]);
-  assert.equal(runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, 9_999_999), { changed: (ok) => ok }), false);
-  assert.equal(row(stray).cat, tripRestaurants);
+  assert.equal(
+    runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, 9_999_999), { tripId: () => 9_999_999, changed: (ok) => ok }),
+    false
+  );
+  assert.equal(row(member).cat, tripRestaurants);
 
-  assert.equal(runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, trip.id), { changed: (ok) => ok }), true);
-  assert.equal(row(stray).cat, restaurants);
+  assert.equal(
+    runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, trip.id), { tripId: () => trip.id, changed: (ok) => ok }),
+    true
+  );
   assert.deepEqual(row(member), { cat: restaurants, source: "ai", conf: null, review: 0, decidedAt: null });
 });
 
@@ -1079,6 +1080,70 @@ test("remap never touches a row whose category has no trip version", () => {
   assert.equal(row(stray).cat, restaurants);
   assert.equal(otherWs.row(otherMember).cat, otherWs.restaurants);
   assert.deepEqual(remapTripVersions(ws.id, []), { moved: 0 });
+});
+
+test("trip writes leave unaffected rows alone, even a manual trip version on a non-member", () => {
+  const { db, ws, restaurants, tripRestaurants, row, decided, trip } = remapFixture("Remap scoped test");
+  // The fixture's confirmed EUR trip (2026-08-01 to 05) is unrelated to the GBP trip below.
+  const [manualLabel, eurMember, gbpMember] = seedTransactions(db, ws.id, [
+    // The user filed a home purchase under the trip version without a trip.
+    { date: "2026-09-15", currency: "ILS", chargedAmount: -18, description: "Synthetic Manual Label", categoryId: tripRestaurants },
+    // An existing member of the unrelated EUR trip left in the everyday leaf by the user.
+    { date: "2026-08-02", currency: "EUR", chargedAmount: -19, description: "Synthetic Kept Everyday", categoryId: restaurants },
+    { date: "2026-10-02", currency: "GBP", chargedAmount: -25, description: "Synthetic Pub", categoryId: restaurants },
+  ]);
+  decided(manualLabel);
+  decided(eurMember);
+  const untouched = () => {
+    assert.equal(row(manualLabel).cat, tripRestaurants);
+    assert.equal(row(eurMember).cat, restaurants);
+  };
+
+  // Confirm (edit) the GBP trip: its member moves, nothing else does.
+  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }), { tripId: () => trip.id });
+  assert.equal(row(gbpMember).cat, tripRestaurants);
+  untouched();
+
+  // Edit its dates away: its former member moves back.
+  runTripWrite(
+    ws.id,
+    () => tripsQueries.updateTrip(ws.id, trip.id, { startDate: "2026-11-01", endDate: "2026-11-04" }),
+    { tripId: () => trip.id }
+  );
+  assert.equal(row(gbpMember).cat, restaurants);
+  untouched();
+
+  // Create an unrelated confirmed trip that owns the GBP row again.
+  const created = runTripWrite(
+    ws.id,
+    () => tripsQueries.createTrip(ws.id, {
+      name: "Synthetic created trip", country: null, currency: "GBP", startDate: "2026-10-01", endDate: "2026-10-03",
+    }),
+    { tripId: (t) => t.id }
+  );
+  assert.equal(row(gbpMember).cat, tripRestaurants);
+  untouched();
+
+  // Delete it: its member goes back, the manual label stays.
+  runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, created.id), { tripId: () => created.id, changed: (ok) => ok });
+  assert.equal(row(gbpMember).cat, restaurants);
+  untouched();
+});
+
+test("a row that leaves another trip because of an overlap is re-mapped too", () => {
+  const { db, ws, restaurants, tripRestaurants, row } = remapFixture("Remap overlap test");
+  const [eurRow] = seedTransactions(db, ws.id, [
+    { date: "2026-08-03", currency: "USD", chargedAmount: -21, description: "Synthetic Overlap Diner", categoryId: tripRestaurants },
+  ]);
+  // A second foreign trip over the same days makes the row ambiguous (queue), so it is no longer a member.
+  runTripWrite(
+    ws.id,
+    () => tripsQueries.createTrip(ws.id, {
+      name: "Synthetic overlap", country: null, currency: "CHF", startDate: "2026-08-02", endDate: "2026-08-04",
+    }),
+    { tripId: (t) => t.id }
+  );
+  assert.equal(row(eurRow).cat, restaurants);
 });
 
 test("a failed re-map rolls back the trip write", () => {

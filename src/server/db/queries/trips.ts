@@ -488,7 +488,15 @@ export function tripVersionMemberIds(
   workspaceId: number,
   rows: ReadonlyArray<{ id: number; categoryName: string | null }>
 ): Set<number> {
-  const members = new Set<number>();
+  return new Set(tripVersionMembers(workspaceId, rows).keys());
+}
+
+/** Same rule as `tripVersionMemberIds`, keyed by row id with the owning trip's id. */
+export function tripVersionMembers(
+  workspaceId: number,
+  rows: ReadonlyArray<{ id: number; categoryName: string | null }>
+): Map<number, number> {
+  const members = new Map<number, number>();
   if (rows.length === 0) return members;
   const trips = listTrips(workspaceId);
   if (!trips.some((trip) => trip.status === "confirmed")) return members;
@@ -504,7 +512,7 @@ export function tripVersionMemberIds(
   );
   for (const [id, m] of memberships) {
     if (m.kind === "member" && (m.reason === "manual" || m.reason === "during")) {
-      members.add(id);
+      members.set(id, m.tripId);
     }
   }
   return members;

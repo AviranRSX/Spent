@@ -371,7 +371,9 @@ test("history query isolates workspace kind and categorized rows", async () => {
         id INTEGER PRIMARY KEY,
         workspace_id INTEGER NOT NULL,
         name TEXT NOT NULL,
-        kind TEXT NOT NULL
+        kind TEXT NOT NULL,
+        parent_id INTEGER,
+        trip_version_of INTEGER
       );
       CREATE TABLE transactions (
         id INTEGER PRIMARY KEY,
@@ -380,7 +382,7 @@ test("history query isolates workspace kind and categorized rows", async () => {
         kind TEXT NOT NULL,
         category_id INTEGER
       );
-      INSERT INTO categories VALUES
+      INSERT INTO categories (id, workspace_id, name, kind) VALUES
         (10, 1, 'Groceries', 'expense'),
         (11, 1, 'Restaurants', 'expense'),
         (12, 1, 'Salary', 'income'),
@@ -417,6 +419,69 @@ test("history query isolates workspace kind and categorized rows", async () => {
         count: 1,
       },
     ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("history vote counts trip versions as their everyday category", async () => {
+  const { default: Database } = await import("better-sqlite3");
+  const {
+    buildDescriptionHistory,
+    decideDescriptionHistory,
+    queryCategorizedDescriptionCounts,
+  } = await import("../src/server/sync/description-history.ts");
+  const db = new Database(":memory:");
+
+  try {
+    db.exec(`
+      CREATE TABLE categories (
+        id INTEGER PRIMARY KEY,
+        workspace_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        parent_id INTEGER,
+        trip_version_of INTEGER
+      );
+      CREATE TABLE transactions (
+        id INTEGER PRIMARY KEY,
+        workspace_id INTEGER NOT NULL,
+        description TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        category_id INTEGER
+      );
+      INSERT INTO categories (id, workspace_id, name, kind, parent_id, trip_version_of) VALUES
+        (1, 1, 'Food', 'expense', NULL, NULL),
+        (2, 1, 'Trips & Travel', 'expense', NULL, NULL),
+        (10, 1, 'Restaurants', 'expense', 1, NULL),
+        (11, 1, 'Trip Restaurants', 'expense', 2, 10),
+        (12, 1, 'Groceries', 'expense', 1, NULL),
+        (13, 1, 'Trip Groceries', 'expense', 2, 12),
+        (14, 1, 'Stale Child', 'expense', 13, NULL),
+        (15, 1, 'Cafes', 'expense', 1, NULL),
+        (16, 1, 'Trip Cafes', 'expense', 2, NULL);
+      INSERT INTO transactions (workspace_id, description, kind, category_id) VALUES
+        (1, 'SYNTH BISTRO', 'expense', 10),
+        (1, 'SYNTH BISTRO', 'expense', 10),
+        (1, 'SYNTH BISTRO', 'expense', 11),
+        (1, 'SYNTH BISTRO', 'expense', 11),
+        (1, 'SYNTH BISTRO', 'expense', 11),
+        (1, 'SYNTH MARKET', 'expense', 13),
+        (1, 'SYNTH KIOSK', 'expense', 16);
+    `);
+
+    const counts = queryCategorizedDescriptionCounts(db, 1, "expense");
+    assert.deepEqual(counts, [
+      { description: "SYNTH BISTRO", categoryId: 10, categoryName: "Restaurants", count: 5 },
+      // A link whose trip version has children is stale and ignored.
+      { description: "SYNTH KIOSK", categoryId: 16, categoryName: "Trip Cafes", count: 1 },
+      { description: "SYNTH MARKET", categoryId: 13, categoryName: "Trip Groceries", count: 1 },
+    ]);
+    const decision = decideDescriptionHistory(
+      buildDescriptionHistory(counts).get("synth bistro")
+    );
+    assert.equal(decision.route, "database");
+    assert.equal(decision.categoryId, 10);
   } finally {
     db.close();
   }

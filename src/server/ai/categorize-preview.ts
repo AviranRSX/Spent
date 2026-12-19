@@ -12,6 +12,8 @@ import { getAppSettings } from "@/server/db/queries/settings";
 import type { CategoryMapping } from "@/server/ai/types";
 import type { CategoryKind } from "@/lib/types";
 import { buildAICategoryInput } from "@/lib/category-options";
+import { loadTripVersionIndex } from "@/server/lib/trip-version-index";
+import { everydayCorrections } from "@/server/lib/trip-version-mapping";
 
 export interface CategorizePreviewAssignment {
   transactionId: number;
@@ -92,19 +94,30 @@ export async function buildCategorizePreview(
 
   const allMappings: CategorizePreviewAssignment[] = [];
   const errors: string[] = [];
+  // The AI picks everyday categories only; trip versions are applied on apply.
+  const tripIndex = loadTripVersionIndex(workspaceId);
 
   for (const { kind, ids } of idsByKind) {
     if (ids.length === 0) continue;
 
     const categories = getAllCategories(workspaceId, kind);
+    const tripVersionNames = new Set(
+      categories.filter((c) => tripIndex.versionOf.has(c.id)).map((c) => c.name)
+    );
     if (categories.length === 0) {
       processed += ids.length;
       onProgress({ processed, total: totalUncategorized });
       continue;
     }
 
-    const categoryInput = buildAICategoryInput(categories);
-    const pastCorrections = getRecentCorrections(workspaceId, kind);
+    const categoryInput = buildAICategoryInput(categories).filter(
+      (c) => !tripVersionNames.has(c.name)
+    );
+    const pastCorrections = everydayCorrections(
+      getRecentCorrections(workspaceId, kind),
+      tripIndex,
+      categories
+    );
 
     for (let i = 0; i < ids.length; i += batchSize) {
       const batchIds = ids.slice(i, i + batchSize);

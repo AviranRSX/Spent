@@ -12,6 +12,8 @@ import type { CategoryKind } from "@/lib/types";
 import { getWorkspaceIdFromRequest } from "@/server/lib/workspace-context";
 import { LOW_CONFIDENCE_MAX } from "@/lib/transaction-review-filter";
 import { applyCategoryDecision } from "@/server/lib/category-decisions";
+import { loadTripVersionIndex } from "@/server/lib/trip-version-index";
+import { mapToTripVersions } from "@/server/lib/trip-version-mapping";
 
 interface ApplyBody {
   /**
@@ -158,7 +160,11 @@ export async function POST(request: Request) {
     }
   }
 
-  batchUpdateCategories(workspaceId, updates);
+  // Trip members land on the trip version of the category the AI chose.
+  batchUpdateCategories(
+    workspaceId,
+    mapToTripVersions(workspaceId, updates, loadTripVersionIndex(workspaceId))
+  );
   batchSetNeedsReview(workspaceId, reviewFlags);
 
   return NextResponse.json({

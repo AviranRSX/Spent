@@ -3,6 +3,8 @@ import "server-only";
 import type Database from "better-sqlite3";
 import type { MatchingDescriptionHistory } from "../ai/types";
 import { normalizeMerchant } from "../lib/merchant-normalization";
+import { queryTripVersionIndex } from "../lib/trip-version-index";
+import { everydayCategoryId } from "../../lib/trips/trip-versions";
 
 export const HISTORY_DATABASE_THRESHOLD = 5;
 
@@ -37,12 +39,16 @@ export type DescriptionHistoryDecision =
       categoryName: null;
     };
 
+/**
+ * Categorized rows per description and category. A trip version counts as its
+ * everyday category, so trip-only labels never decide a vote by themselves.
+ */
 export function queryCategorizedDescriptionCounts(
   db: Database.Database,
   workspaceId: number,
   kind: "expense" | "income"
 ): CategorizedDescriptionCountRow[] {
-  return db
+  const rows = db
     .prepare(
       `SELECT t.description,
               c.id as categoryId,
@@ -60,6 +66,37 @@ export function queryCategorizedDescriptionCounts(
        ORDER BY t.description, c.name`
     )
     .all(workspaceId, kind) as CategorizedDescriptionCountRow[];
+
+  const index = queryTripVersionIndex(db, workspaceId);
+  if (index.versionOf.size === 0) return rows;
+  const nameById = new Map(
+    (
+      db
+        .prepare("SELECT id, name FROM categories WHERE workspace_id = ? AND kind = ?")
+        .all(workspaceId, kind) as Array<{ id: number; name: string }>
+    ).map((c) => [c.id, c.name])
+  );
+  const merged = new Map<string, CategorizedDescriptionCountRow>();
+  for (const row of rows) {
+    const categoryId = everydayCategoryId(row.categoryId, index);
+    const key = `${row.description}\u0000${categoryId}`;
+    const current = merged.get(key);
+    if (current) {
+      current.count += row.count;
+    } else {
+      merged.set(key, {
+        description: row.description,
+        categoryId,
+        categoryName: nameById.get(categoryId) ?? row.categoryName,
+        count: row.count,
+      });
+    }
+  }
+  // Same order as the SQL: description, then category name (binary collation).
+  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  return Array.from(merged.values()).sort(
+    (a, b) => cmp(a.description, b.description) || cmp(a.categoryName, b.categoryName)
+  );
 }
 
 export function buildDescriptionHistory(

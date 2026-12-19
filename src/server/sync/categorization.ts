@@ -25,6 +25,11 @@ import {
   planDescriptionHistoryRoutes,
   type DescriptionCategoryHistory,
 } from "@/server/sync/description-history";
+import { loadTripVersionIndex } from "@/server/lib/trip-version-index";
+import {
+  everydayCorrections,
+  mapToTripVersions,
+} from "@/server/lib/trip-version-mapping";
 import type { CategoryMapping, MatchingDescriptionHistory } from "@/server/ai/types";
 import { LOW_CONFIDENCE_MAX } from "@/lib/transaction-review-filter";
 import { amountKey, ruleMatches, type CategorizationRule } from "@/lib/categorization-rules";
@@ -205,6 +210,9 @@ export async function categorizeWorkspaceTransactions(
   const categoriesById = new Map(
     getAllCategories(workspaceId).map((category) => [category.id, category])
   );
+  // Trip versions: the AI never sees them, every route's result is mapped to
+  // them for trip members, and the history vote counts them as everyday.
+  const tripIndex = loadTripVersionIndex(workspaceId);
   const rulesByKey = new Map<string, CategorizationRule[]>();
   for (const rule of listRules(workspaceId)) {
     const key = `${rule.merchantKey}\u0000${amountKey(rule.amount)}`;
@@ -225,11 +233,16 @@ export async function categorizeWorkspaceTransactions(
 
     const categories = getAllCategories(workspaceId, kind);
     if (categories.length === 0) continue;
-    const categoryInput = categories.map((c) => ({
+    const aiCategories = categories.filter((c) => !tripIndex.versionOf.has(c.id));
+    const categoryInput = aiCategories.map((c) => ({
       name: c.name,
       description: c.description,
     }));
-    const pastCorrections = getRecentCorrections(workspaceId, kind);
+    const pastCorrections = everydayCorrections(
+      getRecentCorrections(workspaceId, kind),
+      tripIndex,
+      categories
+    );
 
     const fetchedTxns = getTransactionsForCategorization(
       workspaceId,
@@ -238,7 +251,7 @@ export async function categorizeWorkspaceTransactions(
 
     // Rules first: exact description and amount, chosen by the user. Hits
     // skip memory, history and AI, and teach memory nothing.
-    const ruleUpdates: {
+    let ruleUpdates: {
       id: number;
       categoryId: number;
       kind: "expense" | "income" | "transfer";
@@ -246,7 +259,6 @@ export async function categorizeWorkspaceTransactions(
     const ruleHits: Array<{
       transaction: (typeof fetchedTxns)[number];
       normalizedDescription: string;
-      categoryName: string;
     }> = [];
     const allTxns: typeof fetchedTxns = [];
     for (const txn of fetchedTxns) {
@@ -271,15 +283,15 @@ export async function categorizeWorkspaceTransactions(
           categoryId: category.id,
           kind: kindForCategory(kind, category.kind),
         });
-        ruleHits.push({
-          transaction: txn,
-          normalizedDescription,
-          categoryName: category.name,
-        });
+        ruleHits.push({ transaction: txn, normalizedDescription });
       } else {
         allTxns.push(txn);
       }
     }
+    ruleUpdates = mapToTripVersions(workspaceId, ruleUpdates, tripIndex);
+    const ruleCategoryById = new Map(
+      ruleUpdates.map((u) => [u.id, u.categoryId] as const)
+    );
     if (ruleUpdates.length > 0) {
       batchUpdateCategoriesWithKind(workspaceId, ruleUpdates);
       categorized += ruleUpdates.length;
@@ -301,7 +313,7 @@ export async function categorizeWorkspaceTransactions(
       allTxns.map((t) => t.description)
     );
 
-    const memoryUpdates: { id: number; categoryId: number }[] = [];
+    let memoryUpdates: { id: number; categoryId: number }[] = [];
     const memoryKindFlips: number[] = [];
     const memoryKeysHit: string[] = [];
     const memoryTransactionIds = new Set<number>();
@@ -322,6 +334,10 @@ export async function categorizeWorkspaceTransactions(
       historyByDescription
     );
 
+    memoryUpdates = mapToTripVersions(workspaceId, memoryUpdates, tripIndex);
+    const memoryCategoryById = new Map(
+      memoryUpdates.map((u) => [u.id, u.categoryId] as const)
+    );
     if (memoryUpdates.length > 0) {
       batchUpdateCategories(workspaceId, memoryUpdates);
       // A signed category of the other kind takes the row with it.
@@ -340,10 +356,19 @@ export async function categorizeWorkspaceTransactions(
       });
     }
 
-    const databaseUpdates = routePlan.databaseTransactions.map((item) => ({
-      id: item.transaction.id,
-      categoryId: item.decision.categoryId,
-    }));
+    const databaseUpdates = mapToTripVersions(
+      workspaceId,
+      routePlan.databaseTransactions.map((item) => ({
+        id: item.transaction.id,
+        categoryId: item.decision.categoryId,
+      })),
+      tripIndex
+    );
+    const databaseCategoryById = new Map(
+      databaseUpdates.map((u) => [u.id, u.categoryId] as const)
+    );
+    const categoryName = (id: number | undefined) =>
+      id == null ? null : (categoriesById.get(id)?.name ?? null);
     if (databaseUpdates.length > 0) {
       batchUpdateCategories(workspaceId, databaseUpdates);
       categorized += databaseUpdates.length;
@@ -370,13 +395,12 @@ export async function categorizeWorkspaceTransactions(
           history: toDiagnosticHistory(history),
           route: "rule",
           reason: "rule-hit",
-          selectedCategory: hit.categoryName,
+          selectedCategory: categoryName(ruleCategoryById.get(hit.transaction.id)),
         });
       }
       for (const transaction of routePlan.memoryTransactions) {
         const normalizedDescription = normalizeMerchant(transaction.description);
         const history = historyByDescription.get(normalizedDescription) ?? null;
-        const memory = memoryMap.get(transaction.description);
         diagnosticSink({
           type: "decision",
           transactionId: transaction.id,
@@ -387,9 +411,7 @@ export async function categorizeWorkspaceTransactions(
           history: toDiagnosticHistory(history),
           route: "memory",
           reason: "memory-hit",
-          selectedCategory: memory
-            ? (categoriesById.get(memory.categoryId)?.name ?? null)
-            : null,
+          selectedCategory: categoryName(memoryCategoryById.get(transaction.id)),
         });
       }
       for (const item of routePlan.databaseTransactions) {
@@ -403,7 +425,7 @@ export async function categorizeWorkspaceTransactions(
           history: toDiagnosticHistory(item.history),
           route: "database",
           reason: item.decision.reason,
-          selectedCategory: item.decision.categoryName,
+          selectedCategory: categoryName(databaseCategoryById.get(item.transaction.id)),
         });
       }
       for (const item of routePlan.aiTransactions) {
@@ -447,7 +469,7 @@ export async function categorizeWorkspaceTransactions(
           }
         );
 
-        const updates: {
+        let updates: {
           id: number;
           categoryId: number;
           aiConfidence: number | null;
@@ -455,7 +477,7 @@ export async function categorizeWorkspaceTransactions(
         const reviewFlags: { id: number; needsReview: boolean }[] = [];
 
         for (const mapping of mappings) {
-          const category = categories.find(
+          const category = aiCategories.find(
             (c) => c.name === mapping.categoryName
           );
           const txn = batch[mapping.index];
@@ -472,6 +494,7 @@ export async function categorizeWorkspaceTransactions(
           });
         }
 
+        updates = mapToTripVersions(workspaceId, updates, tripIndex);
         batchUpdateCategories(workspaceId, updates);
         batchSetNeedsReview(workspaceId, reviewFlags);
         categorized += updates.length;

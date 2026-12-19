@@ -473,6 +473,38 @@ export function getTransactionTripInfo(
 }
 
 /**
+ * Rows that use trip versions: members of a confirmed trip by a manual
+ * assignment or by date ("during"). Prepayments ("pre") keep the everyday
+ * category. `categoryName` is the category the row is about to get, since the
+ * online-merchant check reads it.
+ */
+export function tripVersionMemberIds(
+  workspaceId: number,
+  rows: ReadonlyArray<{ id: number; categoryName: string | null }>
+): Set<number> {
+  const members = new Set<number>();
+  if (rows.length === 0) return members;
+  const trips = listTrips(workspaceId);
+  if (!trips.some((trip) => trip.status === "confirmed")) return members;
+  const nameById = new Map(rows.map((r) => [r.id, r.categoryName] as const));
+  const loaded = loadTripTransactions(workspaceId, [...nameById.keys()]).map((row) => ({
+    ...row,
+    categoryName: nameById.get(row.id) ?? null,
+  }));
+  const memberships = resolveTripMembership(
+    loaded,
+    trips.map(toMembershipTrip),
+    listTripAssignments(workspaceId)
+  );
+  for (const [id, m] of memberships) {
+    if (m.kind === "member" && (m.reason === "manual" || m.reason === "during")) {
+      members.add(id);
+    }
+  }
+  return members;
+}
+
+/**
  * Only expense rows: re-categorization sends the rows as expenses, so an
  * income row labeled Travel must not be counted or sent.
  */

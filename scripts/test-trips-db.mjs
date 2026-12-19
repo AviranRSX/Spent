@@ -808,3 +808,152 @@ test("deleting the everyday category clears trip_version_of", () => {
   assert.equal(deleteCategory(ws.id, tripPastries).ok, true);
   assert.equal(getCategoryById(ws.id, pastries).tripVersionOf, null);
 });
+
+// Trip versions in the categorization pipeline and in learning.
+const { categorizeWorkspaceTransactions } = await import("../src/server/sync/categorization.ts");
+const { recordMerchantCategory, normalizeMerchant } = await import("../src/server/lib/merchant-memory.ts");
+const { recordCorrection } = await import("../src/server/db/queries/category-corrections.ts");
+const { applyUserCategory, approveCategory } = await import("../src/server/lib/category-decisions.ts");
+const { setGlobalSetting, deleteGlobalSetting } = await import("../src/server/db/queries/settings.ts");
+
+function tripPipelineFixture(name) {
+  const { db, ws, trips, add } = tripVersionFixture(name);
+  const restaurants = getCategoryByName(ws.id, "Restaurants", "expense").id;
+  const groceries = getCategoryByName(ws.id, "Groceries", "expense").id;
+  const tripRestaurants = add("Trip Restaurants", trips.id);
+  assert.deepEqual(setTripVersionOf(ws.id, tripRestaurants, restaurants), { ok: true });
+  // A confirmed trip in EUR: EUR rows dated inside it are members ("during").
+  tripsQueries.createTrip(ws.id, {
+    name: "Synthetic trip", country: null, currency: "EUR", startDate: "2026-08-01", endDate: "2026-08-05",
+  });
+  const row = (id) =>
+    db
+      .prepare(
+        "SELECT category_id AS cat, category_source AS source, ai_confidence AS conf, needs_review AS review, category_decided_at AS decidedAt FROM transactions WHERE id = ?"
+      )
+      .get(id);
+  return { db, ws, restaurants, groceries, tripRestaurants, row };
+}
+
+test("a memory hit on a trip member lands on the trip version", async () => {
+  const { db, ws, restaurants, tripRestaurants, row } = tripPipelineFixture("Trip versions memory test");
+  recordMerchantCategory(ws.id, "Synthetic Bistro", restaurants, "expense", "user");
+  db.prepare(
+    "INSERT INTO categorization_rules (workspace_id, merchant_key, amount, category_id) VALUES (?, ?, ?, ?)"
+  ).run(ws.id, normalizeMerchant("Synthetic Museum Cafe"), -40, restaurants);
+  // Five past rows, some already in the trip version: the vote counts them as Restaurants.
+  seedTransactions(db, ws.id, [
+    ...[1, 2].map((d) => ({ date: `2026-03-0${d}`, currency: "ILS", chargedAmount: -30, description: "Synthetic Falafel", categoryId: restaurants })),
+    ...[1, 2, 3].map((d) => ({ date: `2026-08-0${d}`, currency: "EUR", chargedAmount: -30, description: "Synthetic Falafel", categoryId: tripRestaurants })),
+  ]);
+  const [memberMemory, homeMemory, preTripMemory, memberRule, memberHistory, homeHistory] = seedTransactions(db, ws.id, [
+    { date: "2026-08-02", currency: "EUR", chargedAmount: -55, description: "Synthetic Bistro" },
+    { date: "2026-09-10", currency: "ILS", chargedAmount: -55, description: "Synthetic Bistro" },
+    // Before the trip in its currency: a "pre" member, which keeps the everyday category.
+    { date: "2026-07-01", currency: "EUR", chargedAmount: -55, description: "Synthetic Bistro" },
+    { date: "2026-08-03", currency: "EUR", chargedAmount: -40, description: "Synthetic Museum Cafe" },
+    { date: "2026-08-04", currency: "EUR", chargedAmount: -30, description: "Synthetic Falafel" },
+    { date: "2026-09-11", currency: "ILS", chargedAmount: -30, description: "Synthetic Falafel" },
+  ]);
+
+  await categorizeWorkspaceTransactions(ws.id, "Trip versions memory test");
+
+  assert.deepEqual(row(memberMemory), { cat: tripRestaurants, source: "ai", conf: null, review: 0, decidedAt: null });
+  assert.equal(row(homeMemory).cat, restaurants);
+  assert.equal(row(preTripMemory).cat, restaurants);
+  assert.deepEqual(row(memberRule), { cat: tripRestaurants, source: "user", conf: null, review: 0, decidedAt: null });
+  assert.equal(row(memberHistory).cat, tripRestaurants);
+  assert.equal(row(homeHistory).cat, restaurants);
+  // Memory still holds the everyday category.
+  const memory = db
+    .prepare("SELECT category_id AS cat FROM merchant_categories WHERE workspace_id = ? AND merchant_key = ?")
+    .get(ws.id, normalizeMerchant("Synthetic Bistro"));
+  assert.equal(memory.cat, restaurants);
+});
+
+test("a correction to a trip version teaches merchant memory the everyday category", () => {
+  const { db, ws, restaurants, groceries, tripRestaurants, row } = tripPipelineFixture("Trip versions learning test");
+  const memoryFor = (description) =>
+    db
+      .prepare("SELECT category_id AS cat, source FROM merchant_categories WHERE workspace_id = ? AND merchant_key = ?")
+      .get(ws.id, normalizeMerchant(description));
+  const corrections = () =>
+    db
+      .prepare("SELECT ai_category_id AS wrong, user_category_id AS correct FROM category_corrections WHERE workspace_id = ?")
+      .all(ws.id);
+  const [wrongAi, approved, backHome] = seedTransactions(db, ws.id, [
+    { date: "2026-08-02", currency: "EUR", chargedAmount: -20, description: "Synthetic Trattoria", categoryId: groceries },
+    { date: "2026-08-03", currency: "EUR", chargedAmount: -20, description: "Synthetic Gelato", categoryId: tripRestaurants },
+    { date: "2026-08-04", currency: "EUR", chargedAmount: -20, description: "Synthetic Pizzeria", categoryId: tripRestaurants },
+  ]);
+
+  // The user picks the trip version: stored as picked, learned as everyday.
+  assert.deepEqual(applyUserCategory(ws.id, wrongAi, tripRestaurants, "2026-08-10T00:00:00.000Z"), { ok: true });
+  assert.equal(row(wrongAi).cat, tripRestaurants);
+  assert.deepEqual(memoryFor("Synthetic Trattoria"), { cat: restaurants, source: "user" });
+  assert.deepEqual(corrections(), [{ wrong: groceries, correct: restaurants }]);
+
+  // Approving an AI row in the trip version teaches the everyday category.
+  assert.deepEqual(approveCategory(ws.id, approved, "2026-08-10T00:00:00.000Z"), { ok: true });
+  assert.deepEqual(memoryFor("Synthetic Gelato"), { cat: restaurants, source: "approved-ai" });
+
+  // Moving a trip member back to the everyday category: the user wins, and it is
+  // the same everyday category, so no correction is logged.
+  assert.deepEqual(applyUserCategory(ws.id, backHome, restaurants, "2026-08-10T00:00:00.000Z"), { ok: true });
+  assert.equal(row(backHome).cat, restaurants);
+  assert.deepEqual(memoryFor("Synthetic Pizzeria"), { cat: restaurants, source: "user" });
+  assert.equal(corrections().length, 1);
+});
+
+test("AI prompt omits trip versions", async () => {
+  const { createServer } = await import("node:http");
+  const { db, ws, restaurants, groceries, tripRestaurants, row } = tripPipelineFixture("Trip versions prompt test");
+  const prompts = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [] }));
+      const mappings = Array.from({ length: 10 }, (_, index) => ({ index, categoryName: "Restaurants", confidence: 6 }));
+      res.end(JSON.stringify({ message: { content: JSON.stringify(mappings) } }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  setGlobalSetting("ai_provider", "ollama");
+  setGlobalSetting("ai_ollama_url", `http://127.0.0.1:${server.address().port}`);
+  try {
+    // A past correction into the trip version is shown under its everyday name.
+    recordCorrection(ws.id, "Synthetic Grill House", groceries, tripRestaurants, "expense");
+    const [member, home] = seedTransactions(db, ws.id, [
+      { date: "2026-08-02", currency: "EUR", chargedAmount: -61, description: "Synthetic Taverna" },
+      { date: "2026-09-10", currency: "ILS", chargedAmount: -61, description: "Synthetic Diner" },
+    ]);
+    const sink = (event) => {
+      if (event.type === "ai-batch") prompts.push(event);
+    };
+    await categorizeWorkspaceTransactions(ws.id, "Trip versions prompt test", undefined, sink);
+
+    const expensePrompt = prompts.find((p) => p.kind === "expense");
+    assert.equal(expensePrompt.error, null);
+    assert.ok(expensePrompt.userPrompt.includes("Restaurants"));
+    assert.ok(!expensePrompt.userPrompt.includes("Trip Restaurants"));
+    assert.match(expensePrompt.userPrompt, /Synthetic Grill House" → wrong: Groceries, correct: Restaurants/);
+    assert.deepEqual(row(member), { cat: tripRestaurants, source: "ai", conf: 6, review: 0, decidedAt: null });
+    assert.equal(row(home).cat, restaurants);
+
+    // Clearing the link makes the leaf ordinary: shown to the AI again, never remapped.
+    assert.deepEqual(setTripVersionOf(ws.id, tripRestaurants, null), { ok: true });
+    prompts.length = 0;
+    const [laterMember] = seedTransactions(db, ws.id, [
+      { date: "2026-08-04", currency: "EUR", chargedAmount: -62, description: "Synthetic Osteria" },
+    ]);
+    await categorizeWorkspaceTransactions(ws.id, "Trip versions prompt test", undefined, sink);
+    assert.ok(prompts.find((p) => p.kind === "expense").userPrompt.includes("Trip Restaurants"));
+    assert.equal(row(laterMember).cat, restaurants);
+  } finally {
+    deleteGlobalSetting("ai_provider");
+    deleteGlobalSetting("ai_ollama_url");
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

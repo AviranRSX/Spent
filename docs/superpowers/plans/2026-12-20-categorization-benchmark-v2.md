@@ -124,7 +124,8 @@
 
 - [ ] **Step 1: Baseline and singles on tune:** `npm run eval:categorization -- --gold v2 --halves tune --leumi-file <leumi export> --variant V0 --variant V1 --variant V2 --variant V3 --variant V4 --variant V7 --variant V8 --runs 3`. Expected: no truncated calls, no resource-limited rows.
 - [ ] **Step 2: Combinations on tune:** same flags with `--variant V1+V4+V8 --variant V1+V3+V4+V8 --variant V2+V3+V4+V8 --variant V1+V2+V3+V4+V8 --variant V0 --runs 3`.
-- [ ] **Step 3: Sweep:** `npm run eval:sweep -- <run-ids>`. Choose the final variant by the v1 winning rule; ties go to fewer switches.
+- [ ] **Step 2b: Extra combinations:** sweep steps 1 and 2 first (`npm run eval:sweep -- <run-ids>`). For every single variant that beats V0 on v2 tune under the v1 winning rule and is in none of the step 2 combinations (for example V7, or V2 if cards change its effect), run `V1+V4+V8+<that variant>` on tune with the same flags, `--runs 3`, and a V0 in the same run.
+- [ ] **Step 3: Sweep:** `npm run eval:sweep -- <run-ids>` over steps 1, 2 and 2b. Choose the final variant by the v1 winning rule; ties go to fewer switches.
 - [ ] **Step 4:** Record the choice and the run ids in `data/eval/benchmark-v2-notes.md` (private).
 
 ### Task 7: Per-category thresholds

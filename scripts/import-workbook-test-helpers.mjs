@@ -193,6 +193,31 @@ ${row(["03/07/2026", "03/07/2026", "הוראת קבע", "5550002", "1,250.00", "
 </table></body></HTML>`);
 }
 
+// Leumi's newer export is a real workbook. Its preamble writes the account
+// number with extra leading digits and the slash moved; the parser reduces it
+// to the older "123-456789/01" form so both exports share one account.
+export const LEUMI_WORKBOOK_ACCOUNT_LINE = "מס` חשבון: 123-330456/78901 | תאריך שמירה/הדפסה: 01/08/2026";
+
+export function buildLeumiWorkbook() {
+  return buildOpenXmlWorkbook(
+    [
+      [],
+      ["בנק לאומי | תנועות בחשבון", "", "", "", "", "", "", "", "גרסת מנוע: 1.0.0"],
+      [LEUMI_WORKBOOK_ACCOUNT_LINE],
+      [],
+      ["יתרה", "מסגרת האשראי", "תאריך נכונות"],
+      ["₪ 10,750.00", "₪ 0.00", excelSerial("2026-08-01")],
+      [],
+      ["* פירוט הפעולות להיום אינו סופי ועשוי להשתנות"],
+      [],
+      ["תאריך", "תאריך ערך", "תיאור", "אסמכתה", "חובה", "זכות", "יתרה בש\"ח", "הערה", "מידע נוסף"],
+      [excelSerial("2026-07-03"), excelSerial("2026-07-03"), "הוראת קבע", 5550002, 1250, "", 10750, "", "העברה ל: משכיר לדוגמה"],
+      [excelSerial("2026-07-01"), excelSerial("2026-07-01"), "העברת משכורת", 5550001, "", 9000, 12000, "", ""],
+    ],
+    { sheetName: "תנועות בחשבון" }
+  );
+}
+
 export const PROVIDER_FIXTURES = [
   ["isracard_bill", "card", buildIsracardWorkbook],
   ["max_bill", "card", buildMaxWorkbook],
@@ -200,4 +225,5 @@ export const PROVIDER_FIXTURES = [
   ["cal_bill", "card", buildCalStatementWorkbook],
   ["hapoalim_bank_account", "bank", buildHapoalimWorkbook],
   ["leumi_bank_account", "bank", buildLeumiHtml],
+  ["leumi_bank_account", "bank", buildLeumiWorkbook],
 ];

@@ -10,6 +10,8 @@ import {
   buildCalStatementWorkbook,
   buildCalWorkbook,
   buildIsracardWorkbook,
+  buildLeumiHtml,
+  buildLeumiWorkbook,
   buildMaxWorkbook,
   buildOpenXmlWorkbook,
   excelSerial,
@@ -297,6 +299,48 @@ test("reports exact Leumi row problems", async () => {
     sheetName: "Sheet1",
     rowNumber: 2,
     problems: ["Invalid transaction date: \"99/99/2026\" (expected DD/MM/YYYY)"],
+  }]);
+});
+
+test("parses the Leumi workbook export like the older HTML export", async () => {
+  const byDate = (a, b) => a.date.localeCompare(b.date);
+  const html = await parseWorkbookBuffer(buildLeumiHtml(), {
+    templateType: "leumi_bank_account",
+    sourceLabel: "Leumi",
+  });
+  const workbook = await parseWorkbookBuffer(await buildLeumiWorkbook(), {
+    templateType: "leumi_bank_account",
+    sourceLabel: "Leumi",
+  });
+  assert.deepEqual(workbook.rowIssues, []);
+  // Same account, dates, amounts, descriptions and references, so the dedup
+  // hash matches and overlapping exports never double count.
+  assert.deepEqual(workbook.transactions.sort(byDate), html.transactions.sort(byDate));
+  assert.deepEqual(
+    workbook.transactions.map((t) => [t.accountNumber, t.date, t.chargedAmount, t.identifier]),
+    [
+      [FIXTURE_ACCOUNTS.leumi_bank_account, "2026-07-01", 9000, "5550001"],
+      [FIXTURE_ACCOUNTS.leumi_bank_account, "2026-07-03", -1250, "5550002"],
+    ]
+  );
+});
+
+test("reports exact Leumi workbook row problems", async () => {
+  const buffer = await buildOpenXmlWorkbook([
+    ["תאריך", "תאריך ערך", "תיאור", "אסמכתה", "חובה", "זכות", "יתרה בש\"ח", "הערה", "מידע נוסף"],
+    ["not-a-date", "", "Transfer", 123, "", "abc", "", "", ""],
+  ]);
+  const result = await parseWorkbookBuffer(buffer, {
+    templateType: "leumi_bank_account",
+    sourceLabel: "Leumi",
+  });
+  assert.deepEqual(result.rowIssues, [{
+    sheetName: "Sheet1",
+    rowNumber: 2,
+    problems: [
+      "Invalid transaction date: \"not-a-date\" (expected DD/MM/YYYY)",
+      "Invalid debit or credit amount: \"abc\" is not a number",
+    ],
   }]);
 });
 

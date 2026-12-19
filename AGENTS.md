@@ -151,7 +151,7 @@ Defined in `src/lib/imports/templates.js` and auto-detected by Hebrew header sig
 | `isracard_bill` | card | Isracard |
 | `cal_bill` | card | CAL |
 | `hapoalim_bank_account` | bank | Bank Hapoalim |
-| `leumi_bank_account` | bank | Bank Leumi (HTML-based `.xls`) |
+| `leumi_bank_account` | bank | Bank Leumi (older HTML-based `.xls` or newer `.xlsx`) |
 
 Upload limits: 20 files, 15 MB per file, 50 MB total (`src/server/imports/import-upload-limits.ts`).
 
@@ -293,7 +293,7 @@ To reset local state, delete `data/spent.db*` and `data/.encryption-key`.
 ## Known quirks
 
 - Israeli exports are Hebrew, often with RTL marks and merged header rows. Detection strips `‎` / `‏` and normalizes whitespace before matching.
-- The Leumi "xls" export is actually HTML, not a real workbook.
+- The older Leumi "xls" export is actually HTML, not a real workbook. The newer Leumi export is a real `.xlsx` with renamed headers (`אסמכתה`, `חובה`, `זכות`), Excel date serials, and a longer account number; the parser maps columns by header and reduces the account to the older `NNN-NNNNNN/NN` form so both exports share one account and one dedup hash.
 - Card bills include installment purchases (`type: installments`) and foreign currency rows where `originalAmount` and `chargedAmount` differ.
 - **Known issue: later installments can dedupe away.** An installment purchase repeats in every monthly card file with the same purchase date, merchant and original amount. The payment number ("N of M") only appears in a notes column, and no parser sets `installmentNumber` / `installmentTotal` yet, so payments 2 to M hash the same as payment 1 and are skipped as duplicates. Fixing it needs the real notes format per export, and care so statement rows still dedupe against already stored rows.
 - `identifier` is not reliably unique across institutions. Dedup uses a composite hash plus a per-hash count, so importing the same file twice is safe and genuine identical purchases on the same day are kept.

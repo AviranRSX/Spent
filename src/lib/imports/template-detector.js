@@ -36,6 +36,13 @@ const IMPORT_SIGNATURES = [
     container: "html",
     headers: ["תאריך", "תאריך ערך", "תיאור", "אסמכתא", "בחובה", "בזכות"],
   },
+  {
+    // Leumi's newer export: a real workbook with renamed headers.
+    templateType: "leumi_bank_account",
+    kind: "bank",
+    container: "open_xml",
+    headers: ["תאריך", "תאריך ערך", "תיאור", "אסמכתה", "חובה", "זכות"],
+  },
 ];
 
 // Exports that look like bank or card files but hold no individual

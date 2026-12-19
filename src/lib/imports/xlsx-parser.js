@@ -307,30 +307,82 @@ function parseBankAccount(workbook, sourceLabel) {
   return { transactions, rowIssues };
 }
 
+const LEUMI_DATE_FORMATS = [
+  { re: /^(?<day>\d{1,2})\/(?<month>\d{1,2})\/(?<year>\d{2,4})$/ },
+];
+
+// The older export is HTML with "אסמכתא", "בחובה" and "בזכות". The newer one is
+// a real workbook with "אסמכתה", "חובה" and "זכות", Excel date serials, and the
+// note column moved. Columns are found by header so both parse the same way.
+const LEUMI_COLUMN_HEADERS = {
+  date: ["תאריך"],
+  valueDate: ["תאריך ערך"],
+  description: ["תיאור"],
+  reference: ["אסמכתא", "אסמכתה"],
+  debit: ["בחובה", "חובה"],
+  credit: ["בזכות", "זכות"],
+  note: ["הערה"],
+};
+
+function leumiColumns(row) {
+  const headers = headerColumnMap(row);
+  const columns = {};
+  for (const [key, names] of Object.entries(LEUMI_COLUMN_HEADERS)) {
+    const name = names.find((candidate) => headers.has(candidate));
+    columns[key] = name == null ? null : headers.get(name);
+  }
+  const complete =
+    columns.date != null &&
+    columns.description != null &&
+    columns.debit != null &&
+    columns.credit != null;
+  return complete ? columns : null;
+}
+
+// The older export writes the account as "branch-NNNNNN/NN". The newer one
+// adds leading digits and moves the slash, with the same eight digits at the
+// end. Reducing it to the older form keeps one account across both exports,
+// so dedup hashes and account filters match rows imported before.
+function leumiAccountNumber(text, sourceLabel) {
+  const match = text.match(/(\d{3})-(\d+)\/(\d+)/);
+  if (!match) return sourceLabel;
+  const digits = match[2] + match[3];
+  if (digits.length < 8) return match[0];
+  const account = digits.slice(-8);
+  return `${match[1]}-${account.slice(0, 6)}/${account.slice(6)}`;
+}
+
 function parseLeumiBankAccount(workbook, sourceLabel) {
   const transactions = [];
   const rowIssues = [];
-  const allText = workbook.rows.flat().join(" ");
-  const accountNumber = allText.match(/(\d{3}-\d{6}\/\d{2})/)?.[1] ?? sourceLabel;
   for (const sheet of workbook.worksheets) {
-    const headerRow = findHeaderRow(sheet, ["תאריך", "תיאור", "בחובה", "בזכות"]);
-    if (!headerRow) continue;
+    let headerRow = null;
+    let columns = null;
+    for (let rowNo = 1; rowNo <= sheet.rowCount && !columns; rowNo += 1) {
+      columns = leumiColumns(sheet.getRow(rowNo));
+      if (columns) headerRow = rowNo;
+    }
+    if (!columns) continue;
+    const preamble = [];
+    for (let rowNo = 1; rowNo < headerRow; rowNo += 1) {
+      preamble.push(...rowTexts(sheet.getRow(rowNo)));
+    }
+    const accountNumber = leumiAccountNumber(preamble.join(" "), sourceLabel);
+    const cell = (vals, column) => (column == null ? undefined : vals[column]);
     for (let rowNo = headerRow + 1; rowNo <= sheet.rowCount; rowNo += 1) {
       const vals = rowValues(sheet.getRow(rowNo));
-      const rawDate = vals[0];
-      const date = dateToISO(rawDate, [
-        { re: /^(?<day>\d{1,2})\/(?<month>\d{1,2})\/(?<year>\d{2,4})$/ },
-      ]);
-      const processedDate =
-        dateToISO(vals[1], [
-          { re: /^(?<day>\d{1,2})\/(?<month>\d{1,2})\/(?<year>\d{2,4})$/ },
-        ]) ?? date;
-      const description = asText(vals[2]);
-      const debit = asNumber(vals[4]);
-      const credit = asNumber(vals[5]);
+      if (leumiColumns(sheet.getRow(rowNo))) continue;
+      const rawDate = cell(vals, columns.date);
+      const date = dateToISO(rawDate, LEUMI_DATE_FORMATS);
+      const processedDate = dateToISO(cell(vals, columns.valueDate), LEUMI_DATE_FORMATS) ?? date;
+      const description = asText(cell(vals, columns.description));
+      const debitValue = cell(vals, columns.debit);
+      const creditValue = cell(vals, columns.credit);
+      const debit = asNumber(debitValue);
+      const credit = asNumber(creditValue);
       const rawAmount = credit != null && credit !== 0 ? credit : debit != null ? -Math.abs(debit) : null;
       if (isTotalRow(vals)) continue;
-      const hasAmount = Boolean(asText(vals[4]) || asText(vals[5]));
+      const hasAmount = Boolean(asText(debitValue) || asText(creditValue));
       const hasTransactionEvidence = Boolean(
         (asText(rawDate) && description) || (description && hasAmount) || (asText(rawDate) && hasAmount)
       );
@@ -338,7 +390,7 @@ function parseLeumiBankAccount(workbook, sourceLabel) {
       const problems = [
         requiredDateProblem(rawDate, date, "transaction date", "DD/MM/YYYY"),
         requiredTextProblem(description, "description"),
-        requiredDebitOrCreditProblem(vals[4], debit, vals[5], credit),
+        requiredDebitOrCreditProblem(debitValue, debit, creditValue, credit),
       ];
       if (addRowIssue(rowIssues, sheet.name, rowNo, problems)) continue;
       transactions.push({
@@ -350,10 +402,10 @@ function parseLeumiBankAccount(workbook, sourceLabel) {
         chargedAmount: rawAmount,
         chargedCurrency: "ILS",
         description,
-        memo: asText(vals[8]) || undefined,
+        memo: asText(cell(vals, columns.note)) || undefined,
         type: "normal",
         status: "completed",
-        identifier: asText(vals[3]) || undefined,
+        identifier: asText(cell(vals, columns.reference)) || undefined,
       });
     }
   }
@@ -593,7 +645,7 @@ async function parseWorkbookBuffer(buffer, options) {
     case "hapoalim_bank_account":
       return parseBankAccount(await readOpenXmlWorkbook(buffer), sourceLabel);
     case "leumi_bank_account":
-      return parseLeumiBankAccount(readHtmlWorkbook(buffer), sourceLabel);
+      return parseLeumiBankAccount((await inspectWorkbookBuffer(buffer)).workbook, sourceLabel);
     case "max_bill":
       return parseCreditCardExport(await readOpenXmlWorkbook(buffer), sourceLabel);
     default:

@@ -17,6 +17,7 @@ import type {
 } from "../ai/types";
 import { getAllCategories } from "../db/queries/categories";
 import type { GoldRow } from "./gold-set";
+import { loadTripVersions, scoringLabel } from "./trip-versions";
 
 type Half = "tune" | "test";
 type Kind = "expense" | "income";
@@ -41,6 +42,8 @@ export interface RunVariantOptions {
   examplePool: GoldRow[];
   guard: { check(): string[] };
   onPrompt?: (p: CategorizationPromptObservation & { batchIndex: number }) => void;
+  /** Trip version name to everyday name; defaults to `loadTripVersions(workspaceId)`. */
+  tripVersions?: Map<string, string>;
 }
 
 /** Same fields production sends, plus the structured fields the variants may render. */
@@ -73,10 +76,16 @@ function seededShuffle<T>(items: T[], rand: () => number): T[] {
 
 /**
  * Production's list for the kind (`getAllCategories(workspaceId, kind)` as
- * name and description). V8 appends the other kind's signed leaves. V4
- * overrides append text to a category's description; the DB is not written.
+ * name and description). V8 appends the other kind's signed leaves. Trip
+ * versions are left out for every variant. V4 overrides append text to a
+ * category's description; the DB is not written.
  */
-function categoryList(workspaceId: number, kind: Kind, variant: PromptVariant): CategoryForCategorization[] {
+function categoryList(
+  workspaceId: number,
+  kind: Kind,
+  variant: PromptVariant,
+  tripVersions: Map<string, string>
+): CategoryForCategorization[] {
   const list = getAllCategories(workspaceId, kind).map((c) => ({ name: c.name, description: c.description }));
   if (variant.crossKindSigned) {
     const other = getAllCategories(workspaceId, kind === "expense" ? "income" : "expense");
@@ -85,9 +94,10 @@ function categoryList(workspaceId: number, kind: Kind, variant: PromptVariant): 
       if (c.signed && !parents.has(c.id)) list.push({ name: c.name, description: c.description });
     }
   }
+  const visible = list.filter((c) => !tripVersions.has(c.name));
   const overrides = variant.categoryDescriptionOverrides;
-  if (!overrides) return list;
-  return list.map((c) => {
+  if (!overrides) return visible;
+  return visible.map((c) => {
     if (!Object.prototype.hasOwnProperty.call(overrides, c.name)) return c;
     const extra = overrides[c.name];
     return { ...c, description: c.description ? `${c.description} ${extra}` : extra };
@@ -221,7 +231,10 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
     })
     .sort((a, b) => a.id - b.id);
 
-  // Category groups (rare pooling) from gold counts within each half.
+  const tripVersions = opts.tripVersions ?? loadTripVersions(opts.workspaceId);
+  const scoreLabel = (label: string) => scoringLabel(label, tripVersions);
+
+  // Category groups (rare pooling) from scored gold counts within each half.
   const goldCounts = new Map<Half, Map<string, number>>([
     ["tune", new Map()],
     ["test", new Map()],
@@ -230,7 +243,8 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
     const h = opts.half.get(r.id);
     if (!h) continue;
     const counts = goldCounts.get(h) as Map<string, number>;
-    counts.set(r.gold, (counts.get(r.gold) ?? 0) + 1);
+    const label = scoreLabel(r.gold);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
   }
 
   // V5 examples come from the tune half only, and from rows of the same natural kind.
@@ -262,7 +276,7 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
       rand
     );
     if (kindRows.length === 0) continue;
-    const categories = categoryList(opts.workspaceId, kind, variant);
+    const categories = categoryList(opts.workspaceId, kind, variant, tripVersions);
     const allowed = new Set(categories.map((c) => c.name));
 
     for (let start = 0; start < kindRows.length; start += config.batchSize) {
@@ -372,6 +386,7 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
       batch.forEach((row, i) => {
         const h = opts.half.get(row.id) as Half;
         const s = scored[i];
+        const goldScored = scoreLabel(row.gold);
         results.push({
           rowId: row.id,
           variant: variant.id,
@@ -382,13 +397,14 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
           naturalKind: row.naturalKind,
           categorySource: row.categorySource,
           normalizedDescription: row.normalizedDescription,
-          group: groupOf(row.gold, goldCounts.get(h) as Map<string, number>),
+          group: groupOf(goldScored, goldCounts.get(h) as Map<string, number>),
           gold: row.gold,
+          goldScored,
           predicted: s.predicted,
           confidence: s.confidence,
           agreement: s.agreement,
           statedConfidence: s.statedConfidence,
-          correct: !s.invalid && s.predicted === row.gold,
+          correct: !s.invalid && s.predicted !== null && scoreLabel(s.predicted) === goldScored,
           invalid: s.invalid,
           error: s.error,
           batchIndex,

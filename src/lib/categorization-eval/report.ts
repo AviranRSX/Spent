@@ -147,13 +147,14 @@ function isExcluded(r: SweepRow): boolean {
 }
 
 /**
- * Category-balanced weight per row id, from the gold labels of the distinct
+ * Category-balanced weight per row id, from the scored gold labels (a trip
+ * version counts as its everyday category) of the distinct
  * row ids (one repeat's worth). Every repeat of a row gets the same weight;
  * summarize normalizes by the total, so each repeat carries equal mass.
  */
 function weightById(rows: RowResult[]): Map<number, number> {
   const gold = new Map<number, string>();
-  for (const r of rows) if (!gold.has(r.rowId)) gold.set(r.rowId, r.gold);
+  for (const r of rows) if (!gold.has(r.rowId)) gold.set(r.rowId, r.goldScored ?? r.gold);
   const ids = [...gold.keys()];
   const w = balancedWeights(ids.map((id) => ({ gold: gold.get(id) as string })));
   return new Map(ids.map((id, i) => [id, w[i]]));

@@ -748,6 +748,47 @@ test("per-category accuracy and top confusion pairs per variant and half", async
   assert.match(md, /\| V0 \| tune \| Groceries \| Restaurants \| 2 \|/);
 });
 
+test("per-category stats and confusion pairs group by the scored gold label", async () => {
+  const { computeKpis } = await import("./eval/cli-support.mjs");
+  const metrics = await import("../src/lib/categorization-eval/metrics.ts");
+  let id = 0;
+  const r = (gold, goldScored, predicted) => ({
+    rowId: ++id, variant: "V0", repeat: 1, half: "tune", normalizedDescription: `d${id}`, gold, goldScored, predicted,
+    confidence: 6, correct: predicted === (goldScored ?? gold), invalid: false, batchIndex: 0, truncated: false,
+    resourceLimited: false, promptTokens: 10, durationMs: 1, config: { numCtx: 8192, batchSize: 50, k: 0 },
+  });
+  const rows = [
+    r("Trip Restaurants", "Restaurants", "Restaurants"),
+    r("Trip Restaurants", "Restaurants", "Groceries"),
+    r("Restaurants", "Restaurants", "Restaurants"),
+    // Rows written before goldScored existed fall back to gold.
+    r("Groceries", undefined, "Groceries"),
+  ];
+  const meta = { runId: "synthetic", variantStatus: { V0: "ok" } };
+  const kpis = computeKpis({ meta, decisionRows: rows, allRows: rows, variants: ["V0"], halves: ["tune"], metrics });
+  const h = kpis.variants.V0.halves.tune;
+  assert.deepEqual(h.perCategory, [
+    { category: "Groceries", rows: 1, correct: 1, accuracy: 1 },
+    { category: "Restaurants", rows: 3, correct: 2, accuracy: 2 / 3 },
+  ]);
+  assert.deepEqual(h.confusion, [{ gold: "Restaurants", predicted: "Groceries", count: 1 }]);
+});
+
+test("readTripCategoryOverrides reads trip-version id to everyday id", async () => {
+  const { readTripCategoryOverrides } = await import("./eval/cli-support.mjs");
+  const dir = tempDir("spent-eval-trip-overrides-");
+  const file = path.join(dir, "trip-categories.json");
+  assert.deepEqual([...readTripCategoryOverrides(file).entries()], []);
+  writeFileSync(file, JSON.stringify({ 41: 7, "42": 8 }));
+  assert.deepEqual([...readTripCategoryOverrides(file).entries()], [[41, 7], [42, 8]]);
+  writeFileSync(file, JSON.stringify({ x: 7 }));
+  assert.throws(() => readTripCategoryOverrides(file), /positive integer/);
+  writeFileSync(file, JSON.stringify({ 41: "7" }));
+  assert.throws(() => readTripCategoryOverrides(file), /positive integer/);
+  writeFileSync(file, JSON.stringify([1, 2]));
+  assert.throws(() => readTripCategoryOverrides(file), /expected an object/);
+});
+
 test("confusion pairs keep the top 10", async () => {
   const { computeKpis } = await import("./eval/cli-support.mjs");
   const metrics = await import("../src/lib/categorization-eval/metrics.ts");

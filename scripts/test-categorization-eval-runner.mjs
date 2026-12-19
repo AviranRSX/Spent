@@ -41,6 +41,8 @@ const { getDb } = await import("../src/server/db/index.ts");
 const { getAllCategories } = await import("../src/server/db/queries/categories.ts");
 const { loadGoldSet } = await import("../src/server/eval/gold-set.ts");
 const { runVariant } = await import("../src/server/eval/runner.ts");
+const { loadTripVersions, scoringLabel } = await import("../src/server/eval/trip-versions.ts");
+const { buildCategorizationPrompt, SYSTEM_PROMPT } = await import("../src/server/ai/prompts.ts");
 const { VARIANTS, combineVariants } = await import("../src/server/ai/prompt-variants.ts");
 
 const HAPOALIM = "hapoalim_bank_account";
@@ -626,4 +628,195 @@ test("V6 samples k times and aggregates by agreement", async () => {
   });
   const failed = await runVariant(baseOpts(env, failing, rows, { variant }));
   assert.ok(failed.every((r) => r.invalid && r.error === "Ollama request failed: 500" && r.confidence === 1));
+});
+
+// ---------- trip versions ----------
+
+function addCategory(env, name, kind, parentId = null, signed = 0) {
+  const id = Number(
+    getDb()
+      .prepare(
+        `INSERT INTO categories (workspace_id, name, color, kind, description, parent_id, signed)
+         VALUES (?, ?, '#000000', ?, NULL, ?, ?)`
+      )
+      .run(env.ws, name, kind, parentId, signed).lastInsertRowid
+  );
+  env.cats[name] = id;
+  return id;
+}
+
+function seedTripWorkspace(name) {
+  const env = seedWorkspace(name);
+  const trips = addCategory(env, "Trips & Travel", "expense");
+  addCategory(env, "Trip Restaurants", "expense", trips, 1);
+  addCategory(env, "Trip Groceries", "expense", trips);
+  // Not a trip version: "Planning" is not an expense category.
+  addCategory(env, "Trip Planning", "expense", trips);
+  return env;
+}
+
+/** Renders the real prompt, as the providers do, and reports it through onPrompt. */
+function renderingProvider(answer) {
+  const prompts = [];
+  return {
+    prompts,
+    async categorize(transactions, categories, options) {
+      const userPrompt = buildCategorizationPrompt(transactions, categories, false, [], [], options.variant);
+      prompts.push(`${SYSTEM_PROMPT}\n${userPrompt}`);
+      options?.onPrompt?.({ systemPrompt: SYSTEM_PROMPT, userPrompt });
+      return answer(transactions);
+    },
+  };
+}
+
+test("loadTripVersions maps Trip <X> leaves to the everyday category, per workspace", () => {
+  const env = seedTripWorkspace("TripVersionsWs");
+  const trips = env.cats["Trips & Travel"];
+  // Everyday category at the top level (no parent, no children): still matches.
+  addCategory(env, "Trip Utilities", "expense", trips);
+  // A Trip leaf with no parent is not a trip version.
+  addCategory(env, "Trip Lonely", "expense");
+  addCategory(env, "Lonely", "expense");
+  // <X> has children: not an everyday leaf.
+  addCategory(env, "Trip Food", "expense", trips);
+  // <X> is itself a trip version.
+  addCategory(env, "Trip Trip Groceries", "expense", trips);
+  // Income: never a trip version.
+  addCategory(env, "Trip Salary", "income", trips);
+  const other = seedWorkspace("TripVersionsOtherWs");
+  const otherTrips = addCategory(other, "Trips & Travel", "expense");
+  addCategory(other, "Trip Restaurants", "expense", otherTrips);
+
+  const versions = loadTripVersions(env.ws);
+  assert.deepEqual(
+    [...versions.entries()].sort(),
+    [
+      ["Trip Groceries", "Groceries"],
+      ["Trip Restaurants", "Restaurants"],
+      ["Trip Utilities", "Utilities"],
+    ]
+  );
+  assert.deepEqual([...loadTripVersions(other.ws).entries()], [["Trip Restaurants", "Restaurants"]]);
+  assert.equal(loadTripVersions(seedWorkspace("NoTripsWs").ws).size, 0);
+
+  assert.equal(scoringLabel("Trip Restaurants", versions), "Restaurants");
+  assert.equal(scoringLabel("Restaurants", versions), "Restaurants");
+  assert.equal(scoringLabel("Trip Planning", versions), "Trip Planning");
+});
+
+test("loadTripVersions overrides link a trip leaf the name rule misses", () => {
+  const env = seedTripWorkspace("TripOverrideWs");
+  const trips = env.cats["Trips & Travel"];
+  const cafes = addCategory(env, "Coffee & Cafes", "expense");
+  const tripCafes = addCategory(env, "Trip Cafes", "expense", trips);
+  const other = seedWorkspace("TripOverrideOtherWs");
+  const otherCat = addCategory(other, "Elsewhere", "expense");
+
+  assert.ok(!loadTripVersions(env.ws).has("Trip Cafes"));
+  const overrides = new Map([
+    [tripCafes, cafes],
+    // An override wins over the name rule.
+    [env.cats["Trip Groceries"], env.cats.Restaurants],
+    // Ids outside the workspace are ignored.
+    [tripCafes + 100000, cafes],
+    [env.cats["Trip Planning"], otherCat],
+  ]);
+  const versions = loadTripVersions(env.ws, overrides);
+  assert.deepEqual(
+    [...versions.entries()].sort(),
+    [
+      ["Trip Cafes", "Coffee & Cafes"],
+      ["Trip Groceries", "Restaurants"],
+      ["Trip Restaurants", "Restaurants"],
+    ]
+  );
+});
+
+test("trip versions are not sent to the AI", async () => {
+  const env = seedTripWorkspace("TripHiddenWs");
+  const rows = [
+    ...expenseRows(2),
+    goldRow({ id: 10, description: "Pay", normalizedDescription: "pay", chargedAmount: 5000, naturalKind: "income", gold: "Salary" }),
+  ];
+  const answer = (transactions) => transactions.map((_, index) => ({ index, categoryName: "Groceries", confidence: 6 }));
+
+  for (const variant of [VARIANTS.V0, VARIANTS.V8]) {
+    const provider = renderingProvider(answer);
+    const observed = [];
+    await runVariant(baseOpts(env, provider, rows, { variant, onPrompt: (p) => observed.push(p) }));
+    assert.equal(provider.prompts.length, 2);
+    const [expensePrompt, incomePrompt] = provider.prompts;
+    assert.match(expensePrompt, /Restaurants/);
+    assert.match(expensePrompt, /Groceries/);
+    assert.match(expensePrompt, /Trip Planning/, "a Trip leaf with no everyday category stays");
+    assert.doesNotMatch(expensePrompt, /Trip Restaurants/);
+    assert.doesNotMatch(expensePrompt, /Trip Groceries/);
+    // V8 adds the other kind's signed leaves; "Trip Restaurants" is signed but still hidden.
+    assert.doesNotMatch(incomePrompt, /Trip Restaurants/);
+    assert.ok(observed.every((p) => !p.userPrompt.includes("Trip Restaurants")));
+  }
+
+  // Trip versions passed in (with overrides) replace the name rule.
+  const cafes = addCategory(env, "Coffee & Cafes", "expense");
+  const tripCafes = addCategory(env, "Trip Cafes", "expense", env.cats["Trips & Travel"]);
+  const provider = renderingProvider(answer);
+  await runVariant(
+    baseOpts(env, provider, rows.slice(0, 1), { tripVersions: loadTripVersions(env.ws, new Map([[tripCafes, cafes]])) })
+  );
+  assert.match(provider.prompts[0], /Coffee & Cafes/);
+  assert.doesNotMatch(provider.prompts[0], /Trip Cafes/);
+});
+
+test("a gold trip version scores as its everyday category", async () => {
+  const env = seedTripWorkspace("TripScoreWs");
+  // No trip exists in this workspace, so none of these rows is a trip member:
+  // a manual trip-version label still scores as its everyday category.
+  const rows = [
+    goldRow({ id: 1, description: "Diner abroad", normalizedDescription: "diner abroad", gold: "Trip Restaurants", goldCategoryId: env.cats["Trip Restaurants"] }),
+    goldRow({ id: 2, description: "Diner at home", normalizedDescription: "diner at home", gold: "Trip Restaurants", date: "2026-05-02" }),
+    goldRow({ id: 3, description: "Market abroad", normalizedDescription: "market abroad", gold: "Trip Groceries" }),
+    goldRow({ id: 4, description: "Plain diner", normalizedDescription: "plain diner", gold: "Restaurants" }),
+    goldRow({ id: 5, description: "Planning shop", normalizedDescription: "planning shop", gold: "Trip Planning" }),
+  ];
+  const predictions = new Map([
+    ["Diner abroad", "Restaurants"],
+    ["Diner at home", "Restaurants"],
+    ["Market abroad", "Restaurants"],
+    ["Plain diner", "Restaurants"],
+    ["Planning shop", "Trip Planning"],
+  ]);
+  const provider = stubProvider((call) =>
+    call.transactions.map((t, index) => ({ index, categoryName: predictions.get(t.description), confidence: 6 }))
+  );
+  const results = await runVariant(baseOpts(env, provider, rows));
+  const byId = new Map(results.map((r) => [r.rowId, r]));
+
+  for (const id of [1, 2]) {
+    const r = byId.get(id);
+    assert.equal(r.correct, true);
+    assert.equal(r.invalid, false);
+    assert.equal(r.gold, "Trip Restaurants", "the stored label is kept");
+    assert.equal(r.goldScored, "Restaurants");
+  }
+  assert.equal(byId.get(3).correct, false);
+  assert.equal(byId.get(3).goldScored, "Groceries");
+  assert.equal(byId.get(4).correct, true);
+  assert.equal(byId.get(4).goldScored, "Restaurants");
+  // A Trip leaf with no everyday category is an ordinary category.
+  assert.equal(byId.get(5).correct, true);
+  assert.equal(byId.get(5).goldScored, "Trip Planning");
+});
+
+test("rare pooling groups trip versions with their everyday category", async () => {
+  const env = seedTripWorkspace("TripGroupWs");
+  const rows = [
+    ...expenseRows(3, 1, "Restaurants"),
+    ...expenseRows(2, 10, "Trip Restaurants"),
+  ];
+  const provider = stubProvider((call) =>
+    call.transactions.map((_, index) => ({ index, categoryName: "Restaurants", confidence: 6 }))
+  );
+  const results = await runVariant(baseOpts(env, provider, rows));
+  assert.equal(results.length, 5);
+  assert.ok(results.every((r) => r.group === "Restaurants" && r.correct));
 });

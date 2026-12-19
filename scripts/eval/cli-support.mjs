@@ -118,6 +118,7 @@ export function parseCliArgs(argv, env = process.env) {
     excludeFile: path.resolve(v["exclude-file"] ?? path.join(out, "gold-exclusions.json")),
     cardSampleFile: path.join(out, "card-gold", "sample.json"),
     cardExcludeFile: path.join(out, "card-gold", "exclusions.json"),
+    tripCategoriesFile: path.join(out, "card-gold", "trip-categories.json"),
     conventionsFile: path.resolve(v["conventions-file"] ?? path.join(out, "conventions.json")),
     db,
     tmpDir,
@@ -329,6 +330,27 @@ export function readCardSample(file) {
   return { ids: [...meta.keys()], meta };
 }
 
+/**
+ * Trip version overrides, `{ "<tripVersionId>": <everydayId> }`, as a Map of
+ * category ids. A missing file is no overrides.
+ */
+export function readTripCategoryOverrides(file) {
+  const raw = readJsonIfExists(file);
+  const overrides = new Map();
+  if (raw === undefined) return overrides;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new UsageError(`${file}: expected an object mapping trip version id to everyday id`);
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const id = Number(key);
+    if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(value) || value < 1) {
+      throw new UsageError(`${file}: ${key} -> ${JSON.stringify(value)} needs a positive integer id on both sides`);
+    }
+    overrides.set(id, value);
+  }
+  return overrides;
+}
+
 // ---------- report.md ----------
 
 const T = 4;
@@ -358,29 +380,35 @@ export function leumiGoldCounts(rows) {
   };
 }
 
-/** Unweighted accuracy per gold category, pooled over repeats, sorted by name. */
+// The label a row is scored on (a trip version maps to its everyday category);
+// rows written before goldScored existed use the stored gold.
+const scoredGold = (r) => r.goldScored ?? r.gold;
+
+/** Unweighted accuracy per scored gold category, pooled over repeats, sorted by name. */
 function perCategory(rows) {
   const by = new Map();
   for (const r of rows) {
-    const e = by.get(r.gold) ?? { category: r.gold, rows: 0, correct: 0 };
+    const gold = scoredGold(r);
+    const e = by.get(gold) ?? { category: gold, rows: 0, correct: 0 };
     e.rows += 1;
     if (!r.invalid && r.predicted !== null && r.correct) e.correct += 1;
-    by.set(r.gold, e);
+    by.set(gold, e);
   }
   return [...by.values()]
     .sort((a, b) => cmp(a.category, b.category))
     .map((e) => ({ ...e, accuracy: e.correct / e.rows }));
 }
 
-/** The `limit` most frequent gold -> predicted errors, pooled over repeats. */
+/** The `limit` most frequent scored gold -> predicted errors, pooled over repeats. */
 function confusionPairs(rows, limit = 10) {
   const by = new Map();
   for (const r of rows) {
     const invalid = r.invalid || r.predicted === null;
     if (!invalid && r.correct) continue;
     const predicted = r.predicted === null ? "(no answer)" : invalid ? `${r.predicted} (not in list)` : r.predicted;
-    const key = JSON.stringify([r.gold, predicted]);
-    const e = by.get(key) ?? { gold: r.gold, predicted, count: 0 };
+    const gold = scoredGold(r);
+    const key = JSON.stringify([gold, predicted]);
+    const e = by.get(key) ?? { gold, predicted, count: 0 };
     e.count += 1;
     by.set(key, e);
   }

@@ -26,6 +26,7 @@ import {
   readCardSample,
   readExclusionIds,
   readJsonIfExists,
+  readTripCategoryOverrides,
   leumiGoldCounts,
   removeTempCopy,
   sweepStaleCopies,
@@ -105,10 +106,11 @@ process.on("exit", cleanup);
 const fromSrc = (rel) => pathToFileURL(path.join(SRC_ROOT, rel)).href;
 
 async function loadModules() {
-  const [gold, runner, variants, settings, workspaces, ollama, split, leumi, metrics, guard, db] =
+  const [gold, runner, tripVersions, variants, settings, workspaces, ollama, split, leumi, metrics, guard, db] =
     await Promise.all([
       import(fromSrc("server/eval/gold-set.ts")),
       import(fromSrc("server/eval/runner.ts")),
+      import(fromSrc("server/eval/trip-versions.ts")),
       import(fromSrc("server/ai/prompt-variants.ts")),
       import(fromSrc("server/db/queries/settings.ts")),
       import(fromSrc("server/db/queries/workspaces.ts")),
@@ -119,7 +121,7 @@ async function loadModules() {
       import(fromSrc("lib/categorization-eval/resource-guard.ts")),
       import(fromSrc("server/db/index.ts")),
     ]);
-  return { ...gold, ...runner, ...variants, ...settings, ...workspaces, ...ollama, ...split, ...leumi, ...metrics, ...guard, ...db };
+  return { ...gold, ...runner, ...tripVersions, ...variants, ...settings, ...workspaces, ...ollama, ...split, ...leumi, ...metrics, ...guard, ...db };
 }
 
 async function buildProvider(args, m) {
@@ -232,11 +234,14 @@ function loadSplit(args, m, rows) {
   return new Map(Object.entries(assignments).map(([id, h]) => [Number(id), h]));
 }
 
-function goldStats(rows, half, m) {
+// Counts use the scored label (a trip version counts as its everyday category),
+// as the runner's rare pooling does.
+function goldStats(rows, half, m, tripVersions) {
   const byHalf = { tune: new Map(), test: new Map() };
   for (const r of rows) {
     const h = half.get(r.id);
-    if (h) byHalf[h].set(r.gold, (byHalf[h].get(r.gold) ?? 0) + 1);
+    const label = m.scoringLabel(r.gold, tripVersions);
+    if (h) byHalf[h].set(label, (byHalf[h].get(label) ?? 0) + 1);
   }
   const groups = {};
   for (const h of ["tune", "test"]) {
@@ -292,6 +297,8 @@ async function main() {
   const gold = loadGold(args, m, workspace.id, [...excludeIds, ...(cardExclusions?.ids ?? [])]);
   const leumi = args.leumiFile ? await attachLeumiInfo(args, m, workspace.id, gold.rows) : null;
   const half = loadSplit(args, m, gold.rows);
+  const tripOverrides = readTripCategoryOverrides(args.tripCategoriesFile);
+  const tripVersions = m.loadTripVersions(workspace.id, tripOverrides);
 
   const run = makeRunDir(path.join(args.out, "runs"), args.variants);
   const file = (name) => path.join(run.dir, name);
@@ -312,7 +319,8 @@ async function main() {
     workspace: workspace.name,
     provider: ai.id,
     model: ai.model,
-    gold: goldStats(gold.rows, half, m),
+    gold: goldStats(gold.rows, half, m, tripVersions),
+    tripVersions: { count: tripVersions.size, overrides: tripOverrides.size },
     excluded: {
       exclusionList: excludeIds.length,
       exclusionsFileMissing: exclusions.missing,
@@ -453,6 +461,7 @@ async function main() {
           seed,
           config,
           examplePool: gold.rows,
+          tripVersions,
           guard: makeGuard(state),
           onPrompt: (p) => {
             if (!systemPromptWritten) {

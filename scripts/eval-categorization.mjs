@@ -297,6 +297,11 @@ async function main() {
     notFeasible: [],
     truncation: [],
   };
+  if (ai.id === "ollama") {
+    meta.warnings.push(
+      "truncation uses Ollama prompt_eval_count plus eval_count; whether prompt_eval_count includes a cached prompt prefix is not verified yet: check it live before the num_ctx experiment (C3)"
+    );
+  }
   const writeMeta = () => fs.writeFileSync(file("meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
   writeMeta();
 
@@ -364,9 +369,11 @@ async function main() {
             onUsage: (usage) => {
               options?.onUsage?.(usage);
               state.loadedAt ??= new Date().toISOString();
-              if (usage.promptTokens == null) return;
-              state.maxPromptTokens = Math.max(state.maxPromptTokens, usage.promptTokens);
-              if (usage.promptTokens >= numCtx) {
+              if (usage.promptTokens != null) {
+                state.maxPromptTokens = Math.max(state.maxPromptTokens, usage.promptTokens);
+              }
+              // Prompt plus answer share num_ctx (ruling R19).
+              if (m.isTruncated(usage.promptTokens ?? null, usage.outputTokens ?? null, numCtx)) {
                 state.truncated = true;
                 state.stop ??= "skipped after a truncated prompt";
               }

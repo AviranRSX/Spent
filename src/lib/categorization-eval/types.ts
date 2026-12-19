@@ -21,5 +21,7 @@ export interface RowResult {
   truncated: boolean;
   resourceLimited: boolean;
   promptTokens: number | null;
+  /** Answer tokens per batch; absent in rows written before it was recorded. */
+  outputTokens?: number | null;
   durationMs: number;
 }

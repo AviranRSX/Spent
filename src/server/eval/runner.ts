@@ -129,7 +129,18 @@ interface CallOutcome {
   mappings: CategoryMapping[] | null;
   error: string | null;
   promptTokens: number | null;
+  outputTokens: number | null;
   durationMs: number;
+}
+
+/**
+ * Ruling R19: the answer shares the context window with the prompt, so a call
+ * is truncated when prompt plus output tokens reach num_ctx. A missing count
+ * is 0; with neither count known the call is not flagged.
+ */
+export function isTruncated(promptTokens: number | null, outputTokens: number | null, numCtx: number): boolean {
+  if (promptTokens === null && outputTokens === null) return false;
+  return (promptTokens ?? 0) + (outputTokens ?? 0) >= numCtx;
 }
 
 async function callOnce(
@@ -141,6 +152,7 @@ async function callOnce(
   batchIndex: number
 ): Promise<CallOutcome> {
   let promptTokens: number | null = null;
+  let outputTokens: number | null = null;
   let reported: number | null = null;
   const started = Date.now();
   try {
@@ -151,6 +163,7 @@ async function callOnce(
       variant,
       onUsage: (usage) => {
         promptTokens = usage.promptTokens;
+        outputTokens = usage.outputTokens ?? null;
         reported = usage.durationMs;
       },
       onPrompt: (observation) => {
@@ -161,12 +174,13 @@ async function callOnce(
         }
       },
     });
-    return { mappings, error: null, promptTokens, durationMs: reported ?? Date.now() - started };
+    return { mappings, error: null, promptTokens, outputTokens, durationMs: reported ?? Date.now() - started };
   } catch (error) {
     return {
       mappings: null,
       error: error instanceof Error ? error.message : String(error),
       promptTokens,
+      outputTokens,
       durationMs: reported ?? Date.now() - started,
     };
   }
@@ -195,8 +209,8 @@ const INVALID: Omit<Scored, "error"> = {
  * id, shuffled with one seeded PRNG and chunked by `config.batchSize`, so
  * every variant with the same seed sees the same batches. `batchIndex` runs
  * across the whole run. Rows whose half is unknown or not requested are
- * skipped. `promptTokens` and `durationMs` are per batch (shared by its rows;
- * for V6 the max tokens and the summed time over samples).
+ * skipped. `promptTokens`, `outputTokens` and `durationMs` are per batch
+ * (shared by its rows; for V6 the max tokens and the summed time over samples).
  */
 export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> {
   const { variant, config } = opts;
@@ -274,6 +288,8 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
 
       let scored: Scored[];
       let promptTokens: number | null = null;
+      let outputTokens: number | null = null;
+      let truncated = false;
       let durationMs = 0;
 
       if (variant.samples && variant.samples.k >= 1) {
@@ -286,13 +302,18 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
             transactions,
             categories,
             variantOptions,
-            { numCtx: config.numCtx, temperature: variant.samples.temperature, seed: opts.seed + s },
+            // seed * 1000 + s keeps the sample seeds of different repeats apart.
+            { numCtx: config.numCtx, temperature: variant.samples.temperature, seed: opts.seed * 1000 + s },
             batchIndex
           );
           durationMs += outcome.durationMs;
           if (outcome.promptTokens !== null) {
             promptTokens = Math.max(promptTokens ?? 0, outcome.promptTokens);
           }
+          if (outcome.outputTokens !== null) {
+            outputTokens = Math.max(outputTokens ?? 0, outcome.outputTokens);
+          }
+          truncated ||= isTruncated(outcome.promptTokens, outcome.outputTokens, config.numCtx);
           if (outcome.mappings === null) {
             lastError = outcome.error;
             perRow.forEach((answers) => answers.push({ categoryName: null, confidence: null }));
@@ -328,6 +349,8 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
           batchIndex
         );
         promptTokens = outcome.promptTokens;
+        outputTokens = outcome.outputTokens;
+        truncated = isTruncated(outcome.promptTokens, outcome.outputTokens, config.numCtx);
         durationMs = outcome.durationMs;
         if (outcome.mappings === null) {
           scored = batch.map(() => ({ ...INVALID, error: outcome.error }));
@@ -345,7 +368,6 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
       }
 
       const resourceLimited = opts.guard.check().length > 0;
-      const truncated = promptTokens !== null && promptTokens >= config.numCtx;
 
       batch.forEach((row, i) => {
         const h = opts.half.get(row.id) as Half;
@@ -373,6 +395,7 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
           truncated,
           resourceLimited,
           promptTokens,
+          outputTokens,
           durationMs,
         });
       });

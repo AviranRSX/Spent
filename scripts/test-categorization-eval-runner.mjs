@@ -151,7 +151,7 @@ function allTune(rows) {
 }
 
 /** Records every call. `answer(call)` returns mappings or throws. */
-function stubProvider(answer) {
+function stubProvider(answer, usage = { promptTokens: 100, outputTokens: 10, durationMs: 5 }) {
   const calls = [];
   return {
     calls,
@@ -160,7 +160,7 @@ function stubProvider(answer) {
       calls.push(call);
       options?.onPrompt?.({ systemPrompt: "sys", userPrompt: "user" });
       const result = await answer(call);
-      options?.onUsage?.({ promptTokens: 100, outputTokens: 10, durationMs: 5 });
+      options?.onUsage?.(usage);
       return result;
     },
   };
@@ -464,6 +464,25 @@ test("truncation and resource limits are flagged per batch", async () => {
   );
 });
 
+test("truncation counts output tokens: prompt plus output at num_ctx is truncated", async () => {
+  const env = seedWorkspace("OutputTokensWs");
+  const rows = expenseRows(1);
+  const run = async (numCtx, usage) =>
+    (await runVariant(baseOpts(env, stubProvider(goldAnswers(byDescription(rows)), usage), rows, {
+      config: { ...CONFIG, numCtx },
+    })))[0];
+  const usage = { promptTokens: 100, outputTokens: 10, durationMs: 5 };
+  // 100 prompt tokens fit in 105, but 100 + 10 does not.
+  const over = await run(105, usage);
+  assert.equal(over.truncated, true);
+  assert.equal(over.outputTokens, 10);
+  assert.equal((await run(110, usage)).truncated, true);
+  assert.equal((await run(111, usage)).truncated, false);
+  // A missing output count is 0.
+  assert.equal((await run(101, { promptTokens: 100, outputTokens: null, durationMs: 5 })).truncated, false);
+  assert.equal((await run(100, { promptTokens: 100, outputTokens: null, durationMs: 5 })).truncated, true);
+});
+
 test("onPrompt gets the batch index", async () => {
   const env = seedWorkspace("PromptWs");
   const rows = expenseRows(3);
@@ -534,7 +553,8 @@ test("V6 samples k times and aggregates by agreement", async () => {
   const variant = { ...combineVariants(["V6"]), samples: { k: 4, temperature: 0.7 } };
   const results = await runVariant(baseOpts(env, provider, rows, { variant, seed: 10 }));
   assert.equal(provider.calls.length, 4);
-  assert.deepEqual(provider.calls.map((c) => c.options.sampling.seed), [10, 11, 12, 13]);
+  // seed * 1000 + s: repeat seeds 10 and 11 never share a sample seed.
+  assert.deepEqual(provider.calls.map((c) => c.options.sampling.seed), [10000, 10001, 10002, 10003]);
   assert.ok(provider.calls.every((c) => c.options.sampling.temperature === 0.7));
   assert.ok(provider.calls.every((c) => c.options.sampling.numCtx === 8192));
 

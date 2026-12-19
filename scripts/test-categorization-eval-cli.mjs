@@ -89,7 +89,9 @@ const server = http.createServer((req, res) => {
       res.end(
         JSON.stringify({
           message: { content: JSON.stringify(answers) },
-          prompt_eval_count: mode === "truncate" ? request.options.num_ctx : 900,
+          // "truncate-output": the prompt fits, but prompt plus answer reaches num_ctx.
+          prompt_eval_count:
+            mode === "truncate" ? request.options.num_ctx : mode === "truncate-output" ? request.options.num_ctx - 40 : 900,
           eval_count: 40,
         })
       );
@@ -392,6 +394,25 @@ test("truncation stops the variant and exits non-zero", async () => {
   const meta = readJson(path.join(runDir, "meta.json"));
   assert.deepEqual(meta.truncation, [{ variant: "V0", message: "truncated at num_ctx 8192, raise --num-ctx" }]);
   assert.match(readFileSync(path.join(runDir, "report.md"), "utf8"), /truncated at num_ctx 8192/);
+});
+
+test("output tokens count toward truncation", async () => {
+  mode = "truncate-output";
+  const before = chatCalls;
+  const out = tempDir("spent-eval-cli-out-");
+  const result = await runCli(["--variant", "V0", "--runs", "1", "--batch-size", "5", "--out", out]);
+  mode = "ok";
+  assert.equal(result.code, 3, result.stderr);
+  assertSourceUntouchedAndCopyGone(result);
+  assert.equal(chatCalls - before, 1, "no call after the first truncated one");
+  const runDir = path.join(out, "runs", runDirs(out)[0]);
+  const rows = readFileSync(path.join(runDir, "rows.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(rows[0].truncated);
+  assert.equal(rows[0].outputTokens, 40);
+  const report = readFileSync(path.join(runDir, "report.md"), "utf8");
+  assert.match(report, /prompt_eval_count/);
+  const meta = readJson(path.join(runDir, "meta.json"));
+  assert.ok(meta.warnings.some((w) => /prompt_eval_count/.test(w)));
 });
 
 test("leumi file adds its notes to the gold rows and the prompt", async () => {

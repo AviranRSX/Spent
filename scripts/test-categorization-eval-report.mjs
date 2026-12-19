@@ -21,7 +21,7 @@ registerHooks({
   },
 });
 
-const { compareVariants, renderComparison } = await import(
+const { compareRuns, compareVariants, renderComparison } = await import(
   "../src/lib/categorization-eval/report.ts"
 );
 
@@ -123,6 +123,9 @@ test("wins requires both headlines lower, and a clear win passes", () => {
   const md = renderComparison(c);
   assert.match(md, /cost decides/i);
   assert.match(md, /\| V2 \|.*\| yes \|/);
+  // The cell must not claim cost decides the verdict: wins needs both headlines.
+  assert.doesNotMatch(md, /yes \(cost decides\)/);
+  assert.match(md, /\| V1 \|.*\| yes \(spec: cost decides; wins requires both, maintainer to rule at Gate 2\) \| no \|/);
 });
 
 test("bootstrap and McNemar work over gold rows: identical repeats leave them unchanged", () => {
@@ -282,6 +285,113 @@ test("a missing baseline is an error", () => {
   assert.throws(() => compareVariants([row({ variant: "V1" })], "V0"), /baseline V0/);
 });
 
+// ---------- runs as variant@runId entries (ruling R18) ----------
+
+const CFG = { numCtx: 8192, batchSize: 50, k: 0 };
+const both = (variant, right, wrong, over = {}) => [
+  ...rowsFor(variant, "tune", [[90, true, right], [10, false, wrong]], 1, over),
+  ...rowsFor(variant, "test", [[90, true, right], [10, false, wrong]], 1000, over),
+];
+
+test("default baseline pairs each entry with V0 from its own run", () => {
+  // run-a: a weak V0 (wrong rows at c = 7) and V1 that flags its wrong rows: V1 wins.
+  // run-b: a strong V0 (same as run-a's V1) and V2 identical to it: V2 cannot win.
+  const runs = [
+    { runId: "run-a", rows: [...both("V0", 7, 7, { config: CFG }), ...both("V1", 7, 4, { config: CFG })] },
+    { runId: "run-b", rows: [...both("V0", 7, 4, { config: CFG }), ...both("V2", 7, 4, { config: CFG })] },
+  ];
+  const c = compareRuns(runs, { baseline: "V0" });
+  assert.equal(c.baselineMode, "per-run");
+  assert.deepEqual(Object.keys(c.variants), ["V0@run-a", "V1@run-a", "V0@run-b", "V2@run-b"]);
+  assert.deepEqual(
+    c.comparisons.map((x) => [x.variant, x.baseline]),
+    [["V1@run-a", "V0@run-a"], ["V2@run-b", "V0@run-b"]]
+  );
+  assert.equal(c.comparisons[0].wins, true);
+  assert.equal(c.comparisons[1].wins, false);
+  assert.equal(c.comparisons[1].costLower, false);
+  assert.equal(c.variants["V1@run-a"].variantId, "V1");
+  assert.equal(c.variants["V1@run-a"].runId, "run-a");
+  assert.equal(c.variants["V1@run-a"].tStarSource, "own");
+});
+
+test("a run without the baseline gets a note, not a comparison against another run", () => {
+  const runs = [
+    { runId: "run-a", rows: both("V0", 7, 7) },
+    { runId: "run-b", rows: both("V2", 7, 4) },
+  ];
+  const c = compareRuns(runs, { baseline: "V0" });
+  const cmp = c.comparisons.find((x) => x.variant === "V2@run-b");
+  assert.equal(cmp.wins, false);
+  assert.equal(cmp.pairs, 0);
+  assert.match(cmp.note, /no V0 in run run-b/);
+});
+
+test("per-run baseline with no run holding it is an error", () => {
+  assert.throws(() => compareRuns([{ runId: "run-a", rows: both("V1", 7, 4) }], { baseline: "V0" }), /baseline V0/);
+});
+
+test("--tstar-from gives a test-only run the tune t* and lets it win", () => {
+  const tuneOnly = (variant, right, wrong) => rowsFor(variant, "tune", [[90, true, right], [10, false, wrong]], 1);
+  const testOnly = (variant, right, wrong) => rowsFor(variant, "test", [[90, true, right], [10, false, wrong]], 1000);
+  const tuneRun = { runId: "run-tune", rows: [...tuneOnly("V0", 7, 7), ...tuneOnly("V1", 7, 4)] };
+  const testRun = { runId: "run-test", rows: [...testOnly("V0", 7, 7), ...testOnly("V1", 7, 4)] };
+
+  const without = compareRuns([testRun], { baseline: "V0" });
+  assert.equal(without.variants["V1@run-test"].tStar, null);
+  assert.equal(without.comparisons[0].wins, false);
+  assert.match(without.comparisons[0].note, /cannot win/);
+
+  const c = compareRuns([testRun], { baseline: "V0", tStarFrom: tuneRun });
+  const tune = compareRuns([tuneRun], { baseline: "V0" });
+  const v1 = c.variants["V1@run-test"];
+  assert.equal(v1.tStar, tune.variants["V1@run-tune"].tStar);
+  assert.equal(v1.tStarSource, "run-tune");
+  assert.equal(c.variants["V0@run-test"].tStar, tune.variants["V0@run-tune"].tStar);
+  assert.equal(c.variants["V0@run-test"].tStarSource, "run-tune");
+  assert.equal(v1.halves.test.atTStar.t, v1.tStar);
+  assert.deepEqual(
+    v1.lambdaTable.map((e) => e.tStar),
+    tune.variants["V1@run-tune"].lambdaTable.map((e) => e.tStar)
+  );
+  const cmp = c.comparisons[0];
+  assert.equal(cmp.half, "test");
+  assert.equal(cmp.wins, true);
+  assert.equal(cmp.note, null);
+  assert.equal(c.tStarFrom, "run-tune");
+  assert.match(renderComparison(c), /from run-tune/);
+});
+
+test("own tune rows take precedence over --tstar-from", () => {
+  const runA = { runId: "run-a", rows: [...both("V0", 7, 7), ...both("V1", 7, 4)] };
+  const other = { runId: "run-x", rows: rowsFor("V1", "tune", [[1, false, 6], [4, true, 6]], 1) };
+  const c = compareRuns([runA], { baseline: "V0", tStarFrom: other });
+  assert.equal(c.variants["V1@run-a"].tStarSource, "own");
+  assert.equal(c.variants["V1@run-a"].tStar, compareRuns([runA], { baseline: "V0" }).variants["V1@run-a"].tStar);
+});
+
+test("a global baseline compares the same variant across runs with different configs", () => {
+  const small = { numCtx: 4096, batchSize: 25, k: 0 };
+  const runs = [
+    { runId: "run-a", rows: [...both("V0", 7, 7, { config: CFG }), ...both("V1", 7, 7, { config: CFG })] },
+    { runId: "run-b", rows: [...both("V0", 7, 7, { config: small }), ...both("V1", 7, 4, { config: small })] },
+  ];
+  const c = compareRuns(runs, { baseline: "V1@run-a" });
+  assert.equal(c.baselineMode, "global");
+  assert.equal(c.baseline, "V1@run-a");
+  const cmp = c.comparisons.find((x) => x.variant === "V1@run-b");
+  assert.equal(cmp.baseline, "V1@run-a");
+  assert.equal(cmp.pairs, 100);
+  assert.equal(cmp.wins, true);
+  assert.equal(c.comparisons.length, 3);
+  assert.ok(c.comparisons.every((x) => x.baseline === "V1@run-a"));
+  assert.deepEqual(c.variants["V1@run-b"].configs, [small]);
+  const md = renderComparison(c);
+  assert.match(md, /V1@run-b \(ctx 4096, batch 25, k 0\)/);
+  assert.match(md, /V1@run-a \(ctx 8192, batch 50, k 0\)/);
+  assert.throws(() => compareRuns(runs, { baseline: "V9@run-a" }), /V9@run-a/);
+});
+
 // ---------- CLI smoke test ----------
 
 const repoRoot = process.cwd();
@@ -311,27 +421,62 @@ function runSweep(args) {
   });
 }
 
-test("eval:sweep pools two run folders and writes sweep.md and sweep.json into the first", async () => {
+test("eval:sweep pools run folders as variant@runId entries and writes into the first", async () => {
   const out = path.join(scratch, "eval");
-  const first = writeRun(out, "run-a", [
-    ...rowsFor("V0", "tune", [[90, true, 7], [10, false, 7]], 1),
-  ]);
-  writeRun(out, "run-b", [...rowsFor("V2", "tune", [[90, true, 7], [10, false, 4]], 1)]);
+  const first = writeRun(out, "run-a", [...both("V0", 7, 7), ...both("V1", 7, 4)]);
+  writeRun(out, "run-b", [...both("V0", 7, 4), ...both("V2", 7, 4)]);
   const result = await runSweep(["run-a", "run-b"]);
   assert.equal(result.code, 0, result.stderr);
   assert.ok(existsSync(path.join(first, "sweep.md")));
   const json = JSON.parse(readFileSync(path.join(first, "sweep.json"), "utf8"));
-  assert.deepEqual(Object.keys(json.variants), ["V0", "V2"]);
-  assert.equal(json.comparisons[0].variant, "V2");
-  assert.equal(json.comparisons[0].wins, true);
+  assert.deepEqual(json.runs, ["run-a", "run-b"]);
+  assert.deepEqual(Object.keys(json.variants), ["V0@run-a", "V1@run-a", "V0@run-b", "V2@run-b"]);
+  assert.deepEqual(
+    json.comparisons.map((x) => [x.variant, x.baseline, x.wins]),
+    [["V1@run-a", "V0@run-a", true], ["V2@run-b", "V0@run-b", false]]
+  );
+  assert.match(readFileSync(path.join(first, "sweep.md"), "utf8"), /V1@run-a \(ctx 8192, batch 50, k 0\)/);
   assert.equal(existsSync(path.join(out, "runs", "run-b", "sweep.md")), false);
 
-  writeRun(out, "run-c", [...rowsFor("V0", "tune", [[10, true, 7]], 1)]);
-  const dup = await runSweep(["run-a", path.join(out, "runs", "run-c")]);
-  assert.notEqual(dup.code, 0);
-  assert.match(dup.stderr, /V0 appears in more than one run/);
+  const global = await runSweep(["run-a", "run-b", "--baseline", "V0@run-b"]);
+  assert.equal(global.code, 0, global.stderr);
+  const gjson = JSON.parse(readFileSync(path.join(first, "sweep.json"), "utf8"));
+  assert.equal(gjson.baselineMode, "global");
+  assert.ok(gjson.comparisons.every((x) => x.baseline === "V0@run-b"));
+  assert.equal(gjson.comparisons.length, 3);
+
+  const unknown = await runSweep(["run-a", "--baseline", "V9@run-a"]);
+  assert.notEqual(unknown.code, 0);
+  assert.match(unknown.stderr, /V9@run-a/);
 
   const missing = await runSweep(["no-such-run"]);
   assert.notEqual(missing.code, 0);
   assert.match(missing.stderr, /Run not found/);
+});
+
+test("eval:sweep --tstar-from evaluates a test-only run at the tune run's t*", async () => {
+  const out = path.join(scratch, "eval-tstar");
+  writeRun(out, "run-tune", [
+    ...rowsFor("V0", "tune", [[90, true, 7], [10, false, 7]], 1),
+    ...rowsFor("V1", "tune", [[90, true, 7], [10, false, 4]], 1),
+  ]);
+  const testDir = writeRun(out, "run-test", [
+    ...rowsFor("V0", "test", [[90, true, 7], [10, false, 7]], 1000),
+    ...rowsFor("V1", "test", [[90, true, 7], [10, false, 4]], 1000),
+  ]);
+  const plain = await runSweep(["run-test", "--out", out]);
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.equal(JSON.parse(readFileSync(path.join(testDir, "sweep.json"), "utf8")).comparisons[0].wins, false);
+
+  const result = await runSweep(["run-test", "--tstar-from", "run-tune", "--out", out]);
+  assert.equal(result.code, 0, result.stderr);
+  const json = JSON.parse(readFileSync(path.join(testDir, "sweep.json"), "utf8"));
+  assert.equal(json.tStarFrom, "run-tune");
+  assert.equal(json.variants["V1@run-test"].tStarSource, "run-tune");
+  assert.equal(json.comparisons[0].half, "test");
+  assert.equal(json.comparisons[0].wins, true);
+
+  const bad = await runSweep(["run-test", "--tstar-from", "no-such-run", "--out", out]);
+  assert.notEqual(bad.code, 0);
+  assert.match(bad.stderr, /Run not found/);
 });

@@ -18,8 +18,20 @@ const TOLERANCE = 1e-9;
 const HALVES = ["tune", "test"] as const;
 type Half = (typeof HALVES)[number];
 
-/** A rows.jsonl line: a RowResult plus the runner's back-off flag. */
-export type SweepRow = RowResult & { superseded?: boolean };
+export interface RunConfigLike {
+  numCtx: number;
+  batchSize: number;
+  k: number;
+}
+
+/** A rows.jsonl line: a RowResult plus the runner's back-off flag and config. */
+export type SweepRow = RowResult & { superseded?: boolean; config?: RunConfigLike | null };
+
+/** One run folder's rows, identified by its run id (the folder name). */
+export interface RunInput {
+  runId: string;
+  rows: SweepRow[];
+}
 
 export interface KpiSet {
   t: number;
@@ -56,7 +68,16 @@ export interface LambdaEntry {
 }
 
 export interface VariantReport {
+  /** The entry id: `variant@runId`, or the bare variant id for a single pool. */
   variant: string;
+  variantId: string;
+  runId: string | null;
+  /** Configs of the entry's decision rows (all rows when none is left). */
+  configs: RunConfigLike[];
+  /** The entry id plus its config, for tables. */
+  label: string;
+  /** Where t* came from: "own" tune rows, the run id given by --tstar-from, or null. */
+  tStarSource: string | null;
   rows: number;
   decisionRows: number;
   excluded: { superseded: number; resourceLimited: number; truncated: number };
@@ -105,7 +126,12 @@ export interface PairedComparison {
 }
 
 export interface Comparison {
+  /** The baseline variant id (per-run mode) or entry id (global mode). */
   baseline: string;
+  /** per-run: each entry against the baseline variant of its own run. global: one baseline entry. */
+  baselineMode: "per-run" | "global";
+  /** Run id whose tune half supplies t* to entries without tune rows. */
+  tStarFrom: string | null;
   productionT: number;
   lambda: number;
   lambdas: number[];
@@ -194,9 +220,45 @@ function tuneTStar(rows: RowResult[], lambda: number): number | null {
   return bestThreshold(sweepOf(tune, weightById(tune), lambda));
 }
 
-function variantReport(variant: string, all: SweepRow[], lambdas: number[]): VariantReport {
+interface Entry {
+  id: string;
+  variantId: string;
+  runId: string | null;
+  rows: SweepRow[];
+  /** Rows of the same variant id from the --tstar-from run, if any. */
+  tStarRows: SweepRow[] | null;
+  tStarRunId: string | null;
+}
+
+const configText = (c: RunConfigLike) => `ctx ${c.numCtx}, batch ${c.batchSize}, k ${c.k}`;
+
+function configsOf(rows: SweepRow[]): RunConfigLike[] {
+  const seen = new Map<string, RunConfigLike>();
+  for (const r of rows) {
+    if (!r.config) continue;
+    const c = { numCtx: r.config.numCtx, batchSize: r.config.batchSize, k: r.config.k };
+    seen.set(JSON.stringify(c), c);
+  }
+  return [...seen.values()];
+}
+
+function variantReport(entry: Entry, lambdas: number[]): VariantReport {
+  const variant = entry.id;
+  const all = entry.rows;
   const decision = all.filter((r) => !isExcluded(r));
-  const tStar = tuneTStar(decision, DECISION_LAMBDA);
+  // t* comes from the entry's own tune rows; a test-only entry borrows the
+  // tune half of the --tstar-from run for the same variant id.
+  const hasTune = (rs: SweepRow[]) => rs.some((r) => r.half === "tune");
+  let tStarRows: RowResult[] = decision;
+  let tStarSource: string | null = hasTune(decision) ? "own" : null;
+  if (tStarSource === null && entry.tStarRows) {
+    const borrowed = entry.tStarRows.filter((r) => !isExcluded(r));
+    if (hasTune(borrowed)) {
+      tStarRows = borrowed;
+      tStarSource = entry.tStarRunId;
+    }
+  }
+  const tStar = tuneTStar(tStarRows, DECISION_LAMBDA);
   const shares = perRowCost(decision);
   const halves: Partial<Record<Half, HalfReport>> = {};
   for (const half of HALVES) {
@@ -233,7 +295,7 @@ function variantReport(variant: string, all: SweepRow[], lambdas: number[]): Var
   }
 
   const lambdaTable = lambdas.map((lambda): LambdaEntry => {
-    const t = tuneTStar(decision, lambda);
+    const t = tuneTStar(tStarRows, lambda);
     const entry: LambdaEntry = { lambda, tStar: t, halves: {} };
     for (const half of HALVES) {
       const rows = decision.filter((r) => r.half === half);
@@ -246,8 +308,14 @@ function variantReport(variant: string, all: SweepRow[], lambdas: number[]): Var
     return entry;
   });
 
+  const configs = configsOf(decision.length > 0 ? decision : all);
   return {
     variant,
+    variantId: entry.variantId,
+    runId: entry.runId,
+    configs,
+    label: configs.length === 0 ? variant : `${variant} (${configs.map(configText).join("; ")})`,
+    tStarSource,
     rows: all.length,
     decisionRows: decision.length,
     excluded: {
@@ -366,34 +434,59 @@ function compareOne(
   };
 }
 
-export function compareVariants(
-  rows: SweepRow[],
+function decisionOf(entry: Entry): SweepRow[] {
+  return entry.rows.filter((r) => !isExcluded(r));
+}
+
+function missingBaseline(variant: string, baseline: string, note: string): PairedComparison {
+  return {
+    variant,
+    baseline,
+    half: null,
+    tVariant: PRODUCTION_T,
+    tBaseline: PRODUCTION_T,
+    tStarVariant: null,
+    tStarBaseline: null,
+    pairs: 0,
+    droppedPairs: 0,
+    pairedRows: 0,
+    variantKpis: null,
+    baselineKpis: null,
+    costDiff: null,
+    mcnemar: null,
+    costLower: false,
+    brierLower: false,
+    silentNotHigher: false,
+    ciExcludesZero: false,
+    headlinesDisagree: false,
+    wins: false,
+    note,
+  };
+}
+
+function buildComparison(
+  entries: Entry[],
   baseline: string,
-  lambdas: number[] = [3, 10, 30],
+  baselineMode: "per-run" | "global",
+  tStarFrom: string | null,
+  lambdas: number[],
 ): Comparison {
-  const order: string[] = [];
-  const byVariant = new Map<string, SweepRow[]>();
-  for (const r of rows) {
-    if (!byVariant.has(r.variant)) {
-      byVariant.set(r.variant, []);
-      order.push(r.variant);
-    }
-    (byVariant.get(r.variant) as SweepRow[]).push(r);
-  }
-  if (!byVariant.has(baseline)) {
-    throw new Error(`baseline ${baseline} has no rows; variants: ${order.join(", ") || "none"}`);
-  }
-  const ids = [baseline, ...order.filter((v) => v !== baseline)];
   const variants: Record<string, VariantReport> = {};
-  for (const id of ids) variants[id] = variantReport(id, byVariant.get(id) as SweepRow[], lambdas);
-  const decision = (id: string) => (byVariant.get(id) as SweepRow[]).filter((r) => !isExcluded(r));
-  const comparisons = ids
-    .filter((id) => id !== baseline)
-    .map((id) =>
-      compareOne(id, baseline, decision(id), decision(baseline), variants[id], variants[baseline]),
-    );
+  for (const e of entries) variants[e.id] = variantReport(e, lambdas);
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  const isBaseline = (e: Entry) => (baselineMode === "global" ? e.id === baseline : e.variantId === baseline);
+  const comparisons = entries
+    .filter((e) => !isBaseline(e))
+    .map((e) => {
+      const baseId = baselineMode === "global" ? baseline : `${baseline}@${e.runId}`;
+      const base = byId.get(baseId);
+      if (!base) return missingBaseline(e.id, baseId, `no ${baseline} in run ${e.runId}; not compared`);
+      return compareOne(e.id, baseId, decisionOf(e), decisionOf(base), variants[e.id], variants[baseId]);
+    });
   return {
     baseline,
+    baselineMode,
+    tStarFrom,
     productionT: PRODUCTION_T,
     lambda: DECISION_LAMBDA,
     lambdas,
@@ -402,11 +495,89 @@ export function compareVariants(
   };
 }
 
+function groupByVariant(rows: SweepRow[]): Array<[string, SweepRow[]]> {
+  const byVariant = new Map<string, SweepRow[]>();
+  for (const r of rows) {
+    if (!byVariant.has(r.variant)) byVariant.set(r.variant, []);
+    (byVariant.get(r.variant) as SweepRow[]).push(r);
+  }
+  return [...byVariant.entries()];
+}
+
+/** One pool of rows: every variant against `baseline`, entries keyed by variant id. */
+export function compareVariants(
+  rows: SweepRow[],
+  baseline: string,
+  lambdas: number[] = [3, 10, 30],
+): Comparison {
+  const groups = groupByVariant(rows);
+  if (!groups.some(([v]) => v === baseline)) {
+    throw new Error(`baseline ${baseline} has no rows; variants: ${groups.map(([v]) => v).join(", ") || "none"}`);
+  }
+  const ordered = [...groups.filter(([v]) => v === baseline), ...groups.filter(([v]) => v !== baseline)];
+  const entries = ordered.map(([v, rs]): Entry => ({
+    id: v,
+    variantId: v,
+    runId: null,
+    rows: rs,
+    tStarRows: null,
+    tStarRunId: null,
+  }));
+  return buildComparison(entries, baseline, "global", null, lambdas);
+}
+
+/**
+ * Several run folders (ruling R18). Every (variant, run) is an entry
+ * `variant@runId`; the same variant id may appear in several runs.
+ * - `baseline` without "@" (default V0): each entry is compared with that
+ *   variant from its own run.
+ * - `baseline` "variant@runId": one global baseline for every other entry,
+ *   paired by row id and repeat (for config points across runs).
+ * - `tStarFrom`: entries without tune rows take t* from that run's tune rows
+ *   for the same variant id. Without it they have no t* and cannot win.
+ */
+export function compareRuns(
+  runs: RunInput[],
+  opts: { baseline: string; tStarFrom?: RunInput | null; lambdas?: number[] },
+): Comparison {
+  const lambdas = opts.lambdas ?? [3, 10, 30];
+  const baselineMode = opts.baseline.includes("@") ? "global" : "per-run";
+  const tStarGroups = opts.tStarFrom ? new Map(groupByVariant(opts.tStarFrom.rows)) : null;
+  const entries: Entry[] = [];
+  for (const run of runs) {
+    const groups = groupByVariant(run.rows);
+    const ordered =
+      baselineMode === "per-run"
+        ? [...groups.filter(([v]) => v === opts.baseline), ...groups.filter(([v]) => v !== opts.baseline)]
+        : groups;
+    for (const [v, rs] of ordered) {
+      entries.push({
+        id: `${v}@${run.runId}`,
+        variantId: v,
+        runId: run.runId,
+        rows: rs,
+        tStarRows: tStarGroups?.get(v) ?? null,
+        tStarRunId: opts.tStarFrom?.runId ?? null,
+      });
+    }
+  }
+  const ids = entries.map((e) => e.id);
+  if (baselineMode === "global" && !ids.includes(opts.baseline)) {
+    throw new Error(`baseline ${opts.baseline} has no rows; entries: ${ids.join(", ") || "none"}`);
+  }
+  if (baselineMode === "per-run" && !entries.some((e) => e.variantId === opts.baseline)) {
+    throw new Error(`baseline ${opts.baseline} has no rows in any run; entries: ${ids.join(", ") || "none"}`);
+  }
+  return buildComparison(entries, opts.baseline, baselineMode, opts.tStarFrom?.runId ?? null, lambdas);
+}
+
 // ---------- markdown ----------
 
 const fmt = (x: number | null | undefined, digits = 3) =>
   x === null || x === undefined || !Number.isFinite(x) ? "n/a" : x.toFixed(digits);
 const tStarText = (t: number | null) => (t === null ? "n/a (no tune rows)" : String(t));
+const tStarWithSource = (v: VariantReport) =>
+  v.tStarSource && v.tStarSource !== "own" ? `${tStarText(v.tStar)} (from ${v.tStarSource})` : tStarText(v.tStar);
 
 function table(header: string[], body: string[][]): string[] {
   return [
@@ -455,9 +626,15 @@ export function renderComparison(c: Comparison): string {
   const lines: string[] = [
     "# Categorization benchmark: threshold sweep and comparison",
     "",
-    `Baseline ${c.baseline}. Lambda ${c.lambda} for decisions, production threshold t = ${c.productionT}; a row is flagged for review when its confidence c <= t.`,
+    c.baselineMode === "global"
+      ? `Baseline ${c.baseline} for every entry. Lambda ${c.lambda}`
+      : `Baseline ${c.baseline} from each entry's own run. Lambda ${c.lambda} for decisions, production threshold t = ${c.productionT}; a row is flagged for review when its confidence c <= t.`,
     "Cost and Brier are category-balanced within each half (rare categories pooled); unweighted values are shown alongside. Rate columns are unweighted. Repeats are pooled.",
     "t* is the best threshold on the tune half; the test half is evaluated at that t*, never tuned on.",
+    ...(c.tStarFrom
+      ? [`Entries without tune rows take t* from run ${c.tStarFrom} (same variant id).`]
+      : []),
+    "Entries are named variant@run (a bare variant id when there is a single pool), with the config of their decision rows (ctx = num_ctx, batch = batch size, k = examples).",
     "",
     "## Excluded rows",
     "",
@@ -466,7 +643,7 @@ export function renderComparison(c: Comparison): string {
     ...table(
       ["Variant", "Rows", "Decision rows", "Superseded", "Resource-limited", "Truncated"],
       variants.map((v) => [
-        v.variant,
+        v.label,
         String(v.rows),
         String(v.decisionRows),
         String(v.excluded.superseded),
@@ -479,7 +656,7 @@ export function renderComparison(c: Comparison): string {
     "",
   ];
   for (const v of variants) {
-    lines.push(`### ${v.variant}: t* = ${tStarText(v.tStar)}`, "");
+    lines.push(`### ${v.label}: t* = ${tStarWithSource(v)}`, "");
     for (const half of HALVES) {
       const h = v.halves[half];
       if (!h) continue;
@@ -506,9 +683,9 @@ export function renderComparison(c: Comparison): string {
     for (const half of HALVES) {
       const h = v.halves[half];
       if (!h) continue;
-      kpiBody.push([v.variant, half, ...kpiCells(h.atT4), fmt(h.promptTokensPerRow, 1), fmt(h.wallMsPerRow, 1)]);
+      kpiBody.push([v.label, half, ...kpiCells(h.atT4), fmt(h.promptTokensPerRow, 1), fmt(h.wallMsPerRow, 1)]);
       if (h.atTStar && h.atTStar.t !== PRODUCTION_T) {
-        kpiBody.push([v.variant, `${half} (t*)`, ...kpiCells(h.atTStar), fmt(h.promptTokensPerRow, 1), fmt(h.wallMsPerRow, 1)]);
+        kpiBody.push([v.label, `${half} (t*)`, ...kpiCells(h.atTStar), fmt(h.promptTokensPerRow, 1), fmt(h.wallMsPerRow, 1)]);
       }
     }
   }
@@ -524,7 +701,7 @@ export function renderComparison(c: Comparison): string {
       const h = v.halves[half];
       if (!h) continue;
       relBody.push([
-        v.variant,
+        v.label,
         half,
         ...h.atT4.unweighted.reliability.map((l) => (l.n === 0 ? "-" : `${fmt(l.accuracy, 2)} (${l.n})`)),
       ]);
@@ -544,7 +721,7 @@ export function renderComparison(c: Comparison): string {
         ["category source", h.splits.categorySource],
       ] as const) {
         for (const [name, k] of Object.entries(groups)) {
-          splitBody.push([v.variant, half, `${by}: ${name}`, ...kpiCells(k)]);
+          splitBody.push([v.label, half, `${by}: ${name}`, ...kpiCells(k)]);
         }
       }
     }
@@ -561,7 +738,7 @@ export function renderComparison(c: Comparison): string {
   for (const v of variants) {
     for (const e of v.lambdaTable) {
       lambdaBody.push([
-        v.variant,
+        v.label,
         String(e.lambda),
         tStarText(e.tStar),
         fmt(e.halves.tune?.costAtT4),
@@ -580,11 +757,11 @@ export function renderComparison(c: Comparison): string {
   );
 
   lines.push(
-    `## Comparison against ${c.baseline}`,
+    "## Comparison",
     "",
     "Each side at its own tune t*. Results are paired by row id and repeat; a result present on one side only is dropped. This table uses the paired results only, so its cost, Brier and silent error rate can differ from the KPI table above; the Pairs column gives the paired results, the distinct gold rows and the dropped results per variant.",
     "Cost difference is variant minus baseline (negative is better). The paired bootstrap 95% interval resamples gold rows, not repeats: each row's cost is averaged over the repeats both sides have, and the row keeps its category-balanced weight. McNemar is a cross-check on per-row correctness, the majority over the common repeats (a tie counts as wrong).",
-    "A variant wins when cost and Brier are both lower, the silent error rate is not higher, and the interval lies below zero. The spec's \"if the two headlines disagree, cost decides\" is reported as information only: a win needs both.",
+    "A variant wins when cost and Brier are both lower, the silent error rate is not higher, and the interval lies below zero. The spec says \"if the two headlines disagree, cost decides\"; this tool requires both, so a disagreement is flagged for the maintainer to rule at Gate 2.",
     "",
   );
   if (c.comparisons.length === 0) {
@@ -594,6 +771,7 @@ export function renderComparison(c: Comparison): string {
       ...table(
         [
           "Variant",
+          "Baseline",
           "Half",
           "t* (variant / baseline)",
           "Pairs (rows, dropped)",
@@ -606,7 +784,8 @@ export function renderComparison(c: Comparison): string {
           "Wins",
         ],
         c.comparisons.map((x) => [
-          x.variant,
+          c.variants[x.variant]?.label ?? x.variant,
+          c.variants[x.baseline]?.label ?? x.baseline,
           x.half ?? "n/a",
           `${tStarText(x.tStarVariant)} / ${tStarText(x.tStarBaseline)}`,
           `${x.pairs} (${x.pairedRows} rows, ${x.droppedPairs} dropped)`,
@@ -617,7 +796,7 @@ export function renderComparison(c: Comparison): string {
             ? `${fmt(x.costDiff.meanDiff)} [${fmt(x.costDiff.low)}, ${fmt(x.costDiff.high)}]`
             : "n/a",
           x.mcnemar ? `${x.mcnemar.b}, ${x.mcnemar.c}, ${fmt(x.mcnemar.pValue)}` : "n/a",
-          x.headlinesDisagree ? "yes (cost decides)" : "no",
+          x.headlinesDisagree ? "yes (spec: cost decides; wins requires both, maintainer to rule at Gate 2)" : "no",
           x.wins ? "yes" : "no",
         ]),
       ),

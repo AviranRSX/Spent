@@ -1,7 +1,12 @@
-// `npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0] [--out <dir>]`:
+// `npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0 | --baseline <variant>@<run-id>]
+//   [--tstar-from <run-id>] [--out <dir>]`:
 // reads rows.jsonl from benchmark run folders, sweeps the review threshold and
-// compares every variant with the baseline. No model calls, no database.
-// Writes sweep.md and sweep.json into the first run's folder.
+// compares every entry (variant@run-id) with its baseline. No model calls, no
+// database. Writes sweep.md and sweep.json into the first run's folder.
+// - `--baseline V0` (default): each entry against V0 from its own run.
+// - `--baseline V1@<run-id>`: one baseline for every entry (config points).
+// - `--tstar-from <run-id>`: entries without tune rows (test-only runs) take
+//   t* from that run's tune half, matched by variant id.
 import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
@@ -29,7 +34,7 @@ function parse(argv, env) {
   try {
     parsed = parseArgs({
       args: argv,
-      options: { baseline: { type: "string" }, out: { type: "string" } },
+      options: { baseline: { type: "string" }, "tstar-from": { type: "string" }, out: { type: "string" } },
       allowPositionals: true,
       strict: true,
     });
@@ -37,11 +42,18 @@ function parse(argv, env) {
     throw new UsageError(error.message);
   }
   if (parsed.positionals.length === 0) {
-    throw new UsageError("Usage: npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0] [--out <dir>]");
+    throw new UsageError(
+      "Usage: npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0 | --baseline <variant>@<run-id>] [--tstar-from <run-id>] [--out <dir>]"
+    );
   }
   const dataDir = env.SPENT_DATA_DIR ? path.resolve(env.SPENT_DATA_DIR) : path.resolve("data");
   const out = path.resolve(parsed.values.out ?? path.join(dataDir, "eval"));
-  return { runs: parsed.positionals, baseline: parsed.values.baseline ?? "V0", out };
+  return {
+    runs: parsed.positionals,
+    baseline: parsed.values.baseline ?? "V0",
+    tStarFrom: parsed.values["tstar-from"] ?? null,
+    out,
+  };
 }
 
 /** A run id under <out>/runs/, or a path to a run folder. */
@@ -71,20 +83,16 @@ async function main() {
   const args = parse(process.argv.slice(2), process.env);
   const dirs = [...new Set(args.runs.map((id) => resolveRun(args.out, id)))];
 
-  const rows = [];
-  const owner = new Map();
+  const runs = [];
   for (const dir of dirs) {
-    const runRows = readRows(dir);
-    for (const variant of new Set(runRows.map((r) => r.variant))) {
-      if (owner.has(variant)) {
-        throw new UsageError(
-          `Variant ${variant} appears in more than one run (${path.basename(owner.get(variant))} and ${path.basename(dir)}). Pass runs whose variant ids are distinct.`
-        );
-      }
-      owner.set(variant, dir);
+    const runId = path.basename(dir);
+    if (runs.some((r) => r.runId === runId)) {
+      throw new UsageError(`Two run folders share the id ${runId}; pass folders with distinct names.`);
     }
-    rows.push(...runRows);
+    runs.push({ runId, rows: readRows(dir) });
   }
+  const tStarDir = args.tStarFrom === null ? null : resolveRun(args.out, args.tStarFrom);
+  const tStarFrom = tStarDir === null ? null : { runId: path.basename(tStarDir), rows: readRows(tStarDir) };
 
   const target = dirs[0];
   if (!outIsSafe(target)) {
@@ -96,11 +104,11 @@ async function main() {
   const report = await import(pathToFileURL(path.join(SRC_ROOT, "lib/categorization-eval/report.ts")).href);
   let comparison;
   try {
-    comparison = report.compareVariants(rows, args.baseline);
+    comparison = report.compareRuns(runs, { baseline: args.baseline, tStarFrom });
   } catch (error) {
     throw new UsageError(error.message);
   }
-  const json = { runs: dirs.map((d) => path.basename(d)), ...comparison };
+  const json = { runs: runs.map((r) => r.runId), ...comparison };
   fs.writeFileSync(path.join(target, "sweep.json"), `${JSON.stringify(json, null, 2)}\n`);
   fs.writeFileSync(path.join(target, "sweep.md"), report.renderComparison(comparison));
   console.log(`Sweep written to ${path.join(target, "sweep.md")}`);

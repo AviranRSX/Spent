@@ -128,11 +128,11 @@ export function remapTripVersions(
  * write is rolled back and the route returns an error.
  *
  * - `transactionIds`: re-map exactly these rows (assignment changes).
- * - Otherwise (trip create, edit, delete) only the affected rows are re-mapped:
- *   the trip's members before and after the write (`tripId`), plus any row
- *   whose membership changed, for example a row that became ambiguous between
- *   two overlapping trips. A row whose membership did not change keeps its
- *   category, so a manual label in a trip version on a non-member survives.
+ * - Otherwise (trip create, edit, delete) only rows whose trip version
+ *   membership differs before and after the write are re-mapped. An edit that
+ *   leaves membership alone (a rename) moves nothing, so a manual label (a
+ *   member moved back to the everyday leaf, or a non-member filed under a trip
+ *   version) survives.
  * - `changed` skips the re-map when the write did nothing (not found, rejected).
  */
 export function runTripWrite<T>(
@@ -140,7 +140,6 @@ export function runTripWrite<T>(
   write: () => T,
   options: {
     transactionIds?: readonly number[];
-    tripId?: (result: T) => number | null;
     changed?: (result: T) => boolean;
   } = {}
 ): T {
@@ -158,14 +157,11 @@ export function runTripWrite<T>(
     if (!before || !(options.changed?.(result) ?? true)) return result;
     const after = loadLinkedState(db, workspaceId);
     if (!after) return result;
-    const tripId = options.tripId?.(result) ?? null;
+    // Membership is a yes or no for trip versions: moving from one trip to
+    // another keeps the same category, so only a change of status counts.
     const affected = new Set<number>();
     for (const row of after.candidates) {
-      const was = before.members.get(row.id);
-      const now = after.members.get(row.id);
-      if (was !== now || (tripId !== null && (was === tripId || now === tripId))) {
-        affected.add(row.id);
-      }
+      if (before.members.has(row.id) !== after.members.has(row.id)) affected.add(row.id);
     }
     applyMapping(db, workspaceId, after, affected);
     return result;

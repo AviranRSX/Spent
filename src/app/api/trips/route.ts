@@ -18,10 +18,8 @@ export async function POST(request: Request) {
   if (!parsed.ok) {
     return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
-  const trip = runTripWrite(
-    workspaceId,
-    () => createTrip(workspaceId, parsed.value.input, parsed.value.status),
-    { tripId: (created) => created.id }
+  const trip = runTripWrite(workspaceId, () =>
+    createTrip(workspaceId, parsed.value.input, parsed.value.status)
   );
   return NextResponse.json(trip, { status: 201 });
 }

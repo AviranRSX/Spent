@@ -988,7 +988,7 @@ test("confirming a trip moves its members to trip versions", () => {
   assert.deepEqual(remapTripVersions(ws.id), { moved: 0 });
   assert.equal(row(aiMember).cat, restaurants);
 
-  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }), { tripId: () => trip.id });
+  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }));
   assert.deepEqual(row(aiMember), { cat: tripRestaurants, source: "ai", conf: 3, review: 1, decidedAt: null });
   assert.deepEqual(row(userMember), {
     cat: tripRestaurants, source: "user", conf: null, review: 0, decidedAt: "2026-08-20T00:00:00.000Z",
@@ -1002,7 +1002,7 @@ test("confirming a trip moves its members to trip versions", () => {
 
   // Moving the dates away takes the rows back to the everyday category.
   runTripWrite(ws.id, () =>
-    tripsQueries.updateTrip(ws.id, trip.id, { startDate: "2026-11-01", endDate: "2026-11-04" }), { tripId: () => trip.id }
+    tripsQueries.updateTrip(ws.id, trip.id, { startDate: "2026-11-01", endDate: "2026-11-04" })
   );
   assert.equal(row(aiMember).cat, restaurants);
   assert.equal(row(userMember).cat, restaurants);
@@ -1019,13 +1019,13 @@ test("deleting a trip moves them back", () => {
   assert.equal(row(member).cat, tripRestaurants);
 
   assert.equal(
-    runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, 9_999_999), { tripId: () => 9_999_999, changed: (ok) => ok }),
+    runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, 9_999_999), { changed: (ok) => ok }),
     false
   );
   assert.equal(row(member).cat, tripRestaurants);
 
   assert.equal(
-    runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, trip.id), { tripId: () => trip.id, changed: (ok) => ok }),
+    runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, trip.id), { changed: (ok) => ok }),
     true
   );
   assert.deepEqual(row(member), { cat: restaurants, source: "ai", conf: null, review: 0, decidedAt: null });
@@ -1100,15 +1100,14 @@ test("trip writes leave unaffected rows alone, even a manual trip version on a n
   };
 
   // Confirm (edit) the GBP trip: its member moves, nothing else does.
-  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }), { tripId: () => trip.id });
+  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }));
   assert.equal(row(gbpMember).cat, tripRestaurants);
   untouched();
 
   // Edit its dates away: its former member moves back.
   runTripWrite(
     ws.id,
-    () => tripsQueries.updateTrip(ws.id, trip.id, { startDate: "2026-11-01", endDate: "2026-11-04" }),
-    { tripId: () => trip.id }
+    () => tripsQueries.updateTrip(ws.id, trip.id, { startDate: "2026-11-01", endDate: "2026-11-04" })
   );
   assert.equal(row(gbpMember).cat, restaurants);
   untouched();
@@ -1118,16 +1117,30 @@ test("trip writes leave unaffected rows alone, even a manual trip version on a n
     ws.id,
     () => tripsQueries.createTrip(ws.id, {
       name: "Synthetic created trip", country: null, currency: "GBP", startDate: "2026-10-01", endDate: "2026-10-03",
-    }),
-    { tripId: (t) => t.id }
+    })
   );
   assert.equal(row(gbpMember).cat, tripRestaurants);
   untouched();
 
   // Delete it: its member goes back, the manual label stays.
-  runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, created.id), { tripId: () => created.id, changed: (ok) => ok });
+  runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, created.id), { changed: (ok) => ok });
   assert.equal(row(gbpMember).cat, restaurants);
   untouched();
+});
+
+test("renaming a trip leaves a member the user moved to the everyday category where it is", () => {
+  const { db, ws, restaurants, tripRestaurants, row, decided, trip } = remapFixture("Remap rename test");
+  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }));
+  const [member] = seedTransactions(db, ws.id, [
+    { date: "2026-10-02", currency: "GBP", chargedAmount: -25, description: "Synthetic Pub", categoryId: restaurants },
+  ]);
+  decided(member);
+  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { name: "Synthetic renamed trip" }));
+  assert.equal(tripsQueries.getTrip(ws.id, trip.id).name, "Synthetic renamed trip");
+  assert.deepEqual(row(member), {
+    cat: restaurants, source: "user", conf: null, review: 0, decidedAt: "2026-08-20T00:00:00.000Z",
+  });
+  assert.notEqual(row(member).cat, tripRestaurants);
 });
 
 test("a row that leaves another trip because of an overlap is re-mapped too", () => {
@@ -1140,8 +1153,7 @@ test("a row that leaves another trip because of an overlap is re-mapped too", ()
     ws.id,
     () => tripsQueries.createTrip(ws.id, {
       name: "Synthetic overlap", country: null, currency: "CHF", startDate: "2026-08-02", endDate: "2026-08-04",
-    }),
-    { tripId: (t) => t.id }
+    })
   );
   assert.equal(row(eurRow).cat, restaurants);
 });

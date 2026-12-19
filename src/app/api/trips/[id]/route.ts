@@ -30,7 +30,6 @@ export async function PATCH(request: Request, { params }: Context) {
     return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
   const trip = runTripWrite(workspaceId, () => updateTrip(workspaceId, id, parsed.value), {
-    tripId: () => id,
     changed: (updated) => updated !== null,
   });
   return NextResponse.json(trip);
@@ -41,7 +40,6 @@ export async function DELETE(request: Request, { params }: Context) {
   const id = parseTripId((await params).id);
   if (id == null) return NextResponse.json({ error: "invalid id" }, { status: 400 });
   const deleted = runTripWrite(workspaceId, () => deleteTrip(workspaceId, id), {
-    tripId: () => id,
     changed: (ok) => ok,
   });
   if (!deleted) {

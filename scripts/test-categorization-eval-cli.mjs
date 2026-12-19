@@ -4,7 +4,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import { registerHooks } from "node:module";
 import Database from "better-sqlite3";
@@ -210,8 +221,7 @@ test.after(() => {
   for (const dir of [srcDir, ...scratch]) rmSync(dir, { recursive: true, force: true });
 });
 
-function runCli(args, { db = SOURCE_DB } = {}) {
-  const copyParent = tempDir("spent-eval-cli-copy-");
+function runCli(args, { db = SOURCE_DB, copyParent = tempDir("spent-eval-cli-copy-") } = {}) {
   return new Promise((resolve) => {
     execFile(
       process.execPath,
@@ -503,3 +513,78 @@ test("report flags a variant whose decision rows mix configs", async () => {
   assert.equal(kpis.variants.V0.halves.tune.repeats, 2);
   assert.match(renderReport({ meta, kpis, halves: ["tune"] }), /V0 mixes configs across repeats/);
 });
+
+// ---------- temp copy cleanup ----------
+
+test("stale sweep removes only old spent-eval-XXXXXX directories", async () => {
+  const { sweepStaleCopies } = await import("./eval/cli-support.mjs");
+  const parent = tempDir("spent-eval-cli-stale-");
+  const now = Date.now();
+  const old = new Date(now - 2 * 60 * 60 * 1000);
+  const make = (name, { dir = true, age = old } = {}) => {
+    const p = path.join(parent, name);
+    if (dir) {
+      mkdirSync(p);
+      writeFileSync(path.join(p, "spent.db"), "synthetic");
+    } else {
+      writeFileSync(p, "synthetic");
+    }
+    utimesSync(p, age, age);
+    return p;
+  };
+  make("spent-eval-Ab12Cd");
+  make("spent-eval-Fresh1", { age: new Date(now - 10 * 60 * 1000) });
+  make("spent-eval-File01", { dir: false });
+  make("spent-eval-cli-copy-Xy34Zw");
+  make("other-Ab12Cd");
+  // An old copy whose owner is still running (this process) is kept.
+  const live = make("spent-eval-Live01");
+  writeFileSync(path.join(live, "owner.pid"), String(process.pid));
+  utimesSync(live, old, old);
+
+  const removed = sweepStaleCopies(parent, { now });
+  assert.deepEqual(removed, [path.join(parent, "spent-eval-Ab12Cd")]);
+  assert.deepEqual(readdirSync(parent).sort(), [
+    "other-Ab12Cd",
+    "spent-eval-File01",
+    "spent-eval-Fresh1",
+    "spent-eval-Live01",
+    "spent-eval-cli-copy-Xy34Zw",
+  ]);
+  assert.deepEqual(sweepStaleCopies(path.join(parent, "missing"), { now }), []);
+});
+
+test("the CLI sweeps stale copies at startup and reports them", async () => {
+  mode = "ok";
+  const out = tempDir("spent-eval-cli-out-");
+  const copyParent = tempDir("spent-eval-cli-copy-");
+  const stale = path.join(copyParent, "spent-eval-Old999");
+  mkdirSync(stale);
+  writeFileSync(path.join(stale, "spent.db"), "synthetic");
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(stale, old, old);
+  const result = await runCli(["--variant", "V0", "--runs", "1", "--out", out], { copyParent });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(existsSync(stale), false);
+  assert.match(result.stderr, /Removed a stale database copy: .*spent-eval-Old999/);
+  assertSourceUntouchedAndCopyGone(result);
+});
+
+test("removeTempCopy retries, reports a leftover loudly and never throws", async () => {
+  const { removeTempCopy } = await import("./eval/cli-support.mjs");
+  const dir = tempDir("spent-eval-cli-rm-");
+  const calls = [];
+  const messages = [];
+  const failing = (p, opts) => {
+    calls.push([p, opts]);
+    throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+  };
+  assert.equal(removeTempCopy(dir, { rm: failing, log: (m) => messages.push(m) }), false);
+  assert.deepEqual(calls, [[dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }]]);
+  assert.match(messages.join("\n"), /could not delete/i);
+  assert.ok(messages.join("\n").includes(dir), "the leftover path is printed");
+  assert.equal(removeTempCopy(dir, { log: (m) => messages.push(m) }), true);
+  assert.equal(existsSync(dir), false);
+  assert.equal(removeTempCopy(dir), true, "a second call is a no-op");
+});
+

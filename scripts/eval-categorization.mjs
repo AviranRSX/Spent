@@ -24,6 +24,8 @@ import {
   outIsSafe,
   parseCliArgs,
   readJsonIfExists,
+  removeTempCopy,
+  sweepStaleCopies,
   computeKpis,
   renderReport,
   UsageError,
@@ -63,9 +65,15 @@ const EXIT_TRUNCATED = 3;
 let tmpCopy = null;
 let sampler = null;
 
-// Idempotent and synchronous, so it can also run from the "exit" event.
+// Idempotent, synchronous and never throws, so it can also run from the
+// "exit" event. A copy that cannot be deleted is printed and the exit code
+// stays non-zero.
 function cleanup() {
-  sampler?.stop();
+  try {
+    sampler?.stop();
+  } catch {
+    // The sampler is best effort.
+  }
   sampler = null;
   try {
     globalThis._db?.close();
@@ -74,8 +82,9 @@ function cleanup() {
   }
   globalThis._db = undefined;
   if (tmpCopy) {
-    fs.rmSync(tmpCopy, { recursive: true, force: true });
+    const dir = tmpCopy;
     tmpCopy = null;
+    if (!removeTempCopy(dir) && !process.exitCode) process.exitCode = 1;
   }
 }
 
@@ -244,6 +253,7 @@ async function main() {
     );
   }
   assertTmpDirOutsideRepo(args.tmpDir, REPO_ROOT);
+  for (const dir of sweepStaleCopies(args.tmpDir)) console.error(`Removed a stale database copy: ${dir}`);
 
   tmpCopy = copyDatabaseReadOnly(args.db, args.tmpDir);
   process.env.SPENT_DATA_DIR = tmpCopy;

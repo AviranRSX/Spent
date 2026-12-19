@@ -147,9 +147,11 @@ export function assertTmpDirOutsideRepo(tmpDir, repoRoot) {
 export function copyDatabaseReadOnly(source, tmpParent) {
   if (!fs.existsSync(source)) throw new UsageError(`Database not found: ${source}`);
   fs.mkdirSync(tmpParent, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(tmpParent, "spent-eval-"));
+  const dir = fs.mkdtempSync(path.join(tmpParent, COPY_PREFIX));
   const target = path.join(dir, "spent.db");
   try {
+    // Lets a later stale sweep tell a running benchmark's copy from a leftover.
+    fs.writeFileSync(path.join(dir, OWNER_FILE), String(process.pid));
     if (fs.existsSync(`${source}-shm`)) {
       const db = new Database(source, { readonly: true, fileMustExist: true });
       try {
@@ -174,6 +176,79 @@ export function copyDatabaseReadOnly(source, tmpParent) {
     throw error;
   }
   return dir;
+}
+
+const COPY_PREFIX = "spent-eval-";
+// fs.mkdtempSync appends six characters to the prefix.
+const COPY_NAME = /^spent-eval-[A-Za-z0-9]{6}$/;
+const OWNER_FILE = "owner.pid";
+const STALE_AFTER_MS = 60 * 60 * 1000;
+
+function ownerAlive(dir) {
+  let pid;
+  try {
+    pid = Number(fs.readFileSync(path.join(dir, OWNER_FILE), "utf8").trim());
+  } catch {
+    return false;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
+/**
+ * Deletes the temp database copy. Retries (Windows keeps a file busy for a
+ * moment after close), never throws, and prints the leftover path when the
+ * copy cannot be removed: it holds real data in plaintext. Returns true when
+ * the folder is gone.
+ */
+export function removeTempCopy(dir, { rm = fs.rmSync, log = (m) => console.error(m) } = {}) {
+  try {
+    rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    return true;
+  } catch (error) {
+    try {
+      log(
+        `WARNING: could not delete the temporary database copy ${dir} (${error?.code ?? error?.message ?? error}). It holds real data in plaintext: delete it by hand.`
+      );
+    } catch {
+      // Logging must not break cleanup.
+    }
+    return false;
+  }
+}
+
+/**
+ * Removes leftover database copies under `parent` from benchmark runs that
+ * were killed hard: only directories named like a copy (spent-eval- plus six
+ * characters), last modified more than an hour ago, whose owner process is not
+ * running. Returns the removed paths.
+ */
+export function sweepStaleCopies(parent, { now = Date.now(), maxAgeMs = STALE_AFTER_MS, rm = fs.rmSync } = {}) {
+  let names;
+  try {
+    names = fs.readdirSync(parent);
+  } catch {
+    return [];
+  }
+  const removed = [];
+  for (const name of names.sort()) {
+    if (!COPY_NAME.test(name)) continue;
+    const dir = path.join(parent, name);
+    try {
+      const stat = fs.lstatSync(dir);
+      if (!stat.isDirectory() || now - stat.mtimeMs <= maxAgeMs || ownerAlive(dir)) continue;
+      rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      removed.push(dir);
+    } catch {
+      // Busy or gone: leave it for the next run.
+    }
+  }
+  return removed;
 }
 
 export function gitCommit(repoRoot) {

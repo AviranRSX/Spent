@@ -118,3 +118,42 @@ test("memo is trimmed", () => {
   );
   assert.equal(result.infoById.get(30), "padded");
 });
+
+test("a row without a reference does not take a row another reference matches", () => {
+  const result = matchLeumiInfo(
+    [
+      { date: "2026-11-01", chargedAmount: -25, memo: "no ref" },
+      { date: "2026-11-01", chargedAmount: -25, identifier: "111", memo: "ref 111" },
+    ],
+    [
+      { id: 1, date: "2026-11-01", chargedAmount: -25, identifier: "111" },
+      { id: 2, date: "2026-11-01", chargedAmount: -25, identifier: "222" },
+    ]
+  );
+  assert.deepEqual([...result.infoById].sort((a, b) => a[0] - b[0]), [
+    [1, "ref 111"],
+    [2, "no ref"],
+  ]);
+  assert.equal(result.matched, 2);
+  assert.deepEqual(result.unmatchedStored, []);
+  assert.equal(result.unmatchedFile, 0);
+});
+
+test("a non-matching reference placed first falls back after exact references", () => {
+  const result = matchLeumiInfo(
+    [
+      { date: "2026-11-02", chargedAmount: -35, identifier: "999", memo: "unknown ref" },
+      { date: "2026-11-02", chargedAmount: -35, identifier: "111", memo: "ref 111" },
+    ],
+    [
+      { id: 1, date: "2026-11-02", chargedAmount: -35, identifier: "111" },
+      { id: 2, date: "2026-11-02", chargedAmount: -35, identifier: "222" },
+    ]
+  );
+  assert.deepEqual([...result.infoById].sort((a, b) => a[0] - b[0]), [
+    [1, "ref 111"],
+    [2, "unknown ref"],
+  ]);
+  assert.equal(result.matched, 2);
+  assert.equal(result.unmatchedFile, 0);
+});

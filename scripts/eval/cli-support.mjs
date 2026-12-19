@@ -77,6 +77,7 @@ export function parseCliArgs(argv, env = process.env) {
         "min-free-ram-mb": { type: "string" },
         "vram-fraction": { type: "string" },
         resplit: { type: "boolean" },
+        "check-conventions": { type: "boolean" },
       },
       strict: true,
     });
@@ -119,11 +120,14 @@ export function parseCliArgs(argv, env = process.env) {
     cardSampleFile: path.join(out, "card-gold", "sample.json"),
     cardExcludeFile: path.join(out, "card-gold", "exclusions.json"),
     tripCategoriesFile: path.join(out, "card-gold", "trip-categories.json"),
-    conventionsFile: path.resolve(v["conventions-file"] ?? path.join(out, "conventions.json")),
+    conventionsFile: path.resolve(
+      v["conventions-file"] ?? path.join(out, v.gold === "v2" ? "conventions-v2.json" : "conventions.json")
+    ),
     db,
     tmpDir,
     limits: { vramFraction, minFreeRamMb },
     resplit: Boolean(v.resplit),
+    checkConventions: Boolean(v["check-conventions"]),
   };
 }
 

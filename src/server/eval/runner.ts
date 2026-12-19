@@ -86,7 +86,7 @@ function seededShuffle<T>(items: T[], rand: () => number): T[] {
 function categoryList(
   workspaceId: number,
   kind: Kind,
-  variant: PromptVariant,
+  variant: Pick<PromptVariant, "crossKindSigned" | "categoryDescriptionOverrides">,
   tripVersions: Map<string, string>
 ): CategoryForCategorization[] {
   const list = getAllCategories(workspaceId, kind).map((c) => ({ name: c.name, description: c.description }));
@@ -105,6 +105,17 @@ function categoryList(
     const extra = overrides[c.name];
     return { ...c, description: c.description ? `${c.description} ${extra}` : extra };
   });
+}
+
+/**
+ * Every distinct name the AI can choose under any V4 combination: the expense
+ * and income lists with V8's signed leaves, trip versions left out. Built
+ * from `categoryList` so the V4 coverage check sees exactly what is sent.
+ */
+export function aiCategoryNames(workspaceId: number, tripVersions: Map<string, string>): string[] {
+  const variant = { crossKindSigned: true, categoryDescriptionOverrides: null };
+  const names = KINDS.flatMap((kind) => categoryList(workspaceId, kind, variant, tripVersions).map((c) => c.name));
+  return [...new Set(names)];
 }
 
 interface Answer {

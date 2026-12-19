@@ -659,6 +659,48 @@ test("V4 without conventions exits with a clear message", async () => {
   assertSourceUntouchedAndCopyGone(result);
 });
 
+test("--check-conventions exits 0 with full coverage and 2 with a gap", async () => {
+  mode = "ok";
+  const out = tempDir("spent-eval-cli-out-");
+  mkdirSync(path.join(out, "card-gold"), { recursive: true });
+  writeFileSync(
+    path.join(out, "card-gold", "sample.json"),
+    JSON.stringify({ rows: { [cardIds[0]]: { weight: 2, stratum: "s" } } })
+  );
+  const conventionsFile = path.join(out, "conventions-v2.json");
+  const full = { Food: "f", Groceries: "g", Restaurants: "r", Utilities: "u", Salary: "s" };
+  writeFileSync(conventionsFile, JSON.stringify(full));
+  const callsBefore = chatCalls;
+
+  const ok = await runCli(["--gold", "v2", "--variant", "V4", "--check-conventions", "--out", out]);
+  assert.equal(ok.code, 0, ok.stderr);
+  assertSourceUntouchedAndCopyGone(ok);
+  assert.match(ok.stdout, /Missing \(0\)/);
+  assert.match(ok.stdout, /Unknown \(0\)/);
+  assert.match(ok.stdout, new RegExp(`Gold rows: ${GOLD_COUNT + 1}\\b`));
+  assert.ok(existsSync(path.join(out, "split-v2.json")), "loads or creates the v2 split");
+  assert.deepEqual(runDirs(out), [], "no run folder");
+  assert.equal(chatCalls, callsBefore, "no model calls");
+
+  const gap = { ...full, Pets: "p" };
+  delete gap.Restaurants;
+  writeFileSync(conventionsFile, JSON.stringify(gap));
+  const missing = await runCli(["--gold", "v2", "--variant", "V4", "--check-conventions", "--out", out]);
+  assert.equal(missing.code, 2, missing.stderr);
+  assert.match(missing.stdout, /Missing \(1\): Restaurants/);
+  assert.match(missing.stdout, /Unknown \(1\): Pets/);
+  assert.doesNotMatch(missing.stdout, /Synthetic/, "prints category names only");
+  assert.deepEqual(runDirs(out), []);
+  assert.equal(chatCalls, callsBefore);
+
+  // A v2 run with V4 refuses the same gap before any model call.
+  const refused = await runCli(["--gold", "v2", "--variant", "V4", "--runs", "1", "--out", out]);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /Restaurants/);
+  assert.deepEqual(runDirs(out), []);
+  assert.equal(chatCalls, callsBefore);
+});
+
 test("report flags a variant whose decision rows mix configs", async () => {
   const { computeKpis, renderReport } = await import("./eval/cli-support.mjs");
   const metrics = await import("../src/lib/categorization-eval/metrics.ts");

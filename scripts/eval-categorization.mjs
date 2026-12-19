@@ -34,6 +34,7 @@ import {
   renderReport,
   UsageError,
 } from "./eval/cli-support.mjs";
+import { checkConventions } from "./eval/check-conventions.mjs";
 import { startSampler } from "./eval/resource-sampler.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -163,7 +164,11 @@ function buildVariants(args, m) {
     }
     if (variant.requiresConventions) {
       const conventions = readJsonIfExists(args.conventionsFile);
-      if (!conventions) throw new UsageError("V4 needs data/eval/conventions.json");
+      if (!conventions) {
+        throw new UsageError(
+          args.gold === "v2" ? `V4 with --gold v2 needs ${args.conventionsFile}` : "V4 needs data/eval/conventions.json"
+        );
+      }
       variant.categoryDescriptionOverrides = conventions;
     }
     if (variant.examples && args.k !== null) variant.examples = args.k > 0 ? { k: args.k } : null;
@@ -239,6 +244,17 @@ function loadSplit(args, m, rows, tripVersions) {
   return new Map(Object.entries(assignments).map(([id, h]) => [Number(id), h]));
 }
 
+// v2's conventions must name every category the AI can choose (under any V4
+// combination) and nothing else, so a gap or a stale name cannot hide.
+function conventionsCoverage(args, m, workspaceId, tripVersions) {
+  const conventions = readJsonIfExists(args.conventionsFile);
+  if (!conventions || typeof conventions !== "object" || Array.isArray(conventions)) {
+    throw new UsageError(`No conventions object in ${args.conventionsFile}`);
+  }
+  const names = m.aiCategoryNames(workspaceId, tripVersions);
+  return { names, ...checkConventions(conventions, names) };
+}
+
 // Counts use the scored label (a trip version counts as its everyday category),
 // as the runner's rare pooling does.
 function goldStats(rows, half, m, tripVersions) {
@@ -294,7 +310,8 @@ async function main() {
     const names = m.listWorkspaces().map((w) => w.name).join(", ");
     throw new UsageError(`Unknown workspace "${args.workspace}". Workspaces: ${names}`);
   }
-  const ai = await buildProvider(args, m);
+  // --check-conventions never calls a model, so it needs no provider.
+  const ai = args.checkConventions ? null : await buildProvider(args, m);
 
   const exclusions = readExclusionIds(args.excludeFile);
   const excludeIds = exclusions.ids;
@@ -304,6 +321,29 @@ async function main() {
   const tripOverrides = readTripCategoryOverrides(args.tripCategoriesFile);
   const tripVersions = m.loadTripVersions(workspace.id, tripOverrides);
   const half = loadSplit(args, m, gold.rows, tripVersions);
+
+  const needsCoverage = args.gold === "v2" && Object.values(variants).some((v) => v.requiresConventions);
+  if (args.checkConventions || needsCoverage) {
+    const coverage = conventionsCoverage(args, m, workspace.id, tripVersions);
+    const gap = coverage.missing.length > 0 || coverage.unknown.length > 0;
+    if (args.checkConventions) {
+      const tune = [...half.values()].filter((h) => h === "tune").length;
+      const test = [...half.values()].filter((h) => h === "test").length;
+      console.log(`Conventions: ${args.conventionsFile}`);
+      console.log(`Gold rows: ${gold.rows.length} (tune ${tune}, test ${test}, unsplit ${gold.rows.length - tune - test})`);
+      console.log(`Split: ${args.gold === "v2" ? "split-v2.json" : "split.json"}`);
+      console.log(`AI categories: ${coverage.names.length}`);
+      console.log(`Missing (${coverage.missing.length}): ${coverage.missing.join(", ")}`);
+      console.log(`Unknown (${coverage.unknown.length}): ${coverage.unknown.join(", ")}`);
+      return gap ? 2 : 0;
+    }
+    if (gap) {
+      throw new UsageError(
+        `V4 with --gold v2 needs a convention for every AI category in ${args.conventionsFile}. ` +
+          `Missing: ${coverage.missing.join(", ") || "none"}. Unknown: ${coverage.unknown.join(", ") || "none"}.`
+      );
+    }
+  }
 
   const run = makeRunDir(path.join(args.out, "runs"), args.variants);
   const file = (name) => path.join(run.dir, name);

@@ -143,3 +143,46 @@ test("every category with 2+ rows is in both halves", () => {
     assert.ok(testRows.length > 0, `${category} has test rows`);
   }
 });
+
+test("single-description date split is per label when minority rows come first", () => {
+  const rows = [
+    { id: 101, gold: "B", normalizedDescription: "x", date: "2026-01-10" },
+    { id: 102, gold: "B", normalizedDescription: "x", date: "2026-02-10" },
+    { id: 103, gold: "A", normalizedDescription: "x", date: "2026-03-10" },
+    { id: 104, gold: "A", normalizedDescription: "x", date: "2026-04-10" },
+    { id: 105, gold: "A", normalizedDescription: "x", date: "2026-05-10" },
+  ];
+  const split = hybridSplit(rows);
+  assert.deepEqual(
+    rows.map((row) => split.get(row.id)),
+    ["tune", "test", "tune", "test", "test"],
+  );
+});
+
+test("single-description date split keeps a lone early minority row in test", () => {
+  const rows = [
+    { id: 201, gold: "B", normalizedDescription: "y", date: "2026-01-10" },
+    { id: 202, gold: "A", normalizedDescription: "y", date: "2026-02-10" },
+    { id: 203, gold: "A", normalizedDescription: "y", date: "2026-03-10" },
+  ];
+  const split = hybridSplit(rows);
+  assert.deepEqual(rows.map((row) => split.get(row.id)), ["test", "tune", "test"]);
+});
+
+test("greedy balance counts only rows of the category itself", () => {
+  // A: d1 has 3 A rows plus 2 B minority rows; d2 has 4 A rows; d3 has 2 A rows.
+  // Counting only A rows: d2 (4) tune, d1 (3 A) test, d3 (2): test 3 < tune 4 -> test.
+  // Counting all rows (d1 = 5): d1 tune, d2 test, d3: test 4 < tune 5 -> test; d1 would be tune.
+  const rows = [
+    { id: 301, gold: "A", normalizedDescription: "d1", date: "2026-01-01" },
+    { id: 302, gold: "A", normalizedDescription: "d1", date: "2026-01-02" },
+    { id: 303, gold: "A", normalizedDescription: "d1", date: "2026-01-03" },
+    { id: 304, gold: "B", normalizedDescription: "d1", date: "2026-01-04" },
+    { id: 305, gold: "B", normalizedDescription: "d1", date: "2026-01-05" },
+    ...rowsFor("A", "d2", 4),
+    ...rowsFor("A", "d3", 2),
+  ];
+  const split = hybridSplit(rows);
+  assert.equal(split.get(301), "test");
+  assert.equal(split.get(rows[5].id), "tune");
+});

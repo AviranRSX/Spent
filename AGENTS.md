@@ -219,6 +219,11 @@ A workspace is a data scope, not an account. One local user can keep separate wo
 - `src/server/db/queries/trips.ts`, `src/server/trips/detection.ts`: trip queries and suggestion detection.
 - `src/server/ai/factory.ts`: returns `ClaudeProvider`, `OpenAIProvider`, `OllamaProvider`, or null.
 - `src/server/ai/prompts.ts`: categorization prompt shared by every provider.
+- `src/server/ai/prompt-render.ts`: renders one transaction line of the prompt (production format, plus the structured fields the benchmark variants use).
+- `src/server/ai/prompt-variants.ts`: prompt variants for the categorization benchmark; V0 is the production prompt.
+- `src/server/eval/`: categorization benchmark: gold set loader (`gold-set.ts`) and variant runner (`runner.ts`).
+- `src/lib/categorization-eval/`: pure benchmark logic: tune/test split, KPIs and metrics, retrieval, resource guard, Leumi file matching, threshold sweep and comparison (`report.ts`).
+- `scripts/eval-*.mjs`: benchmark command lines (`eval-categorization.mjs`, `eval-sweep.mjs`), with helpers in `scripts/eval/`.
 - `src/lib/ai-models.ts`: Claude and OpenAI model lists and defaults. `src/lib/ollama-model-options.ts`: recommended Ollama models and `DEFAULT_OLLAMA_MODEL`.
 - `src/server/api-handlers/`: GET handlers shared by the desktop API routes and the phone router (`src/mobile/router.ts`).
 - `src/server/lib/category-decisions.ts`: recategorize and approve writes, shared by the desktop routes, the phone, and the PC change applier. Sets `category_decided_at`. Enforces the signed-category kind rule.
@@ -278,6 +283,9 @@ npm run lint
 npm run test:imports     # template detection, parsers, preview orchestration
 npm run test:logic       # categorization, review filter, analytics, setup logic
 npm run test:phone-sync  # phone sync: crypto, snapshot, change apply, router, handler parity, engines
+npm run test:eval        # categorization benchmark: split, metrics, prompt variants, runner, CLI, sweep (synthetic data only)
+npm run eval:categorization  # benchmark prompt variants on the gold set; reads a read-only copy of the database, writes to data/eval/; cloud providers only with --provider and an env API key
+npm run eval:sweep       # threshold sweep and paired comparison over saved benchmark runs (variant@run-id entries); no model calls, writes into data/eval/runs/
 npm run seed:demo        # add or replace a "Demo" workspace with synthetic data (SPENT_DATA_DIR for a separate DB)
 npm run mobile:build     # phone static export into out-mobile/ (never touches .next/)
 npm run mobile:sync      # mobile:build plus cap sync android
@@ -294,6 +302,8 @@ To reset local state, delete `data/spent.db*` and `data/.encryption-key`.
 
 - Israeli exports are Hebrew, often with RTL marks and merged header rows. Detection strips `‎` / `‏` and normalizes whitespace before matching.
 - The older Leumi "xls" export is actually HTML, not a real workbook. The newer Leumi export is a real `.xlsx` with renamed headers (`אסמכתה`, `חובה`, `זכות`), Excel date serials, and a longer account number; the parser maps columns by header and reduces the account to the older `NNN-NNNNNN/NN` form so both exports share one account and one dedup hash.
+- Leumi `memo` is `הערה · מידע נוסף` (the note column, then the extra-info column, joined with ` · `). `מידע נוסף` often holds the payee. Re-importing a file fills a stored memo that is empty (so Leumi rows imported before this change get the new memo); apart from updating `pending` rows and the legacy card refund repair, it is the only write an import makes to an existing row, and it never overwrites a non-empty memo. `memo` is not part of the dedup hash, so the re-import adds no rows.
+- Privacy: the Leumi payee text from `מידע נוסף` now reaches the AI categorization prompt through the memo, including Claude or OpenAI when one is configured as the AI provider.
 - Card bills include installment purchases (`type: installments`) and foreign currency rows where `originalAmount` and `chargedAmount` differ.
 - **Known issue: later installments can dedupe away.** An installment purchase repeats in every monthly card file with the same purchase date, merchant and original amount. The payment number ("N of M") only appears in a notes column, and no parser sets `installmentNumber` / `installmentTotal` yet, so payments 2 to M hash the same as payment 1 and are skipped as duplicates. Fixing it needs the real notes format per export, and care so statement rows still dedupe against already stored rows.
 - `identifier` is not reliably unique across institutions. Dedup uses a composite hash plus a per-hash count, so importing the same file twice is safe and genuine identical purchases on the same day are kept.

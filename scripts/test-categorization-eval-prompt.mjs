@@ -117,6 +117,28 @@ test("missing optional fields render nothing", () => {
   assert.ok(!line.includes("undefined"));
 });
 
+test("memo and distinct details render side by side", () => {
+  assert.equal(
+    renderTransactionLine(
+      { description: "א", amount: -5, currency: "ILS", memo: "ב", details: "ג" },
+      0,
+      { ...BASELINE_RENDER, includeDetails: true }
+    ),
+    '0: "א" | ILS 5.00 | memo: "ב" | details: "ג"'
+  );
+});
+
+test("details equal to the memo renders once", () => {
+  assert.equal(
+    renderTransactionLine(
+      { description: "א", amount: -5, currency: "ILS", memo: "ב ב", details: "ב\u200f  ב" },
+      0,
+      { ...BASELINE_RENDER, includeDetails: true }
+    ),
+    '0: "א" | ILS 5.00 | memo: "ב ב"'
+  );
+});
+
 test("zero amount has no direction suffix and details-off keeps memo", () => {
   assert.equal(
     renderTransactionLine(

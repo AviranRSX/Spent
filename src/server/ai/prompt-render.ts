@@ -80,10 +80,14 @@ export function renderTransactionLine(
     const day = Number.parseInt(txn.date.slice(8, 10), 10);
     if (Number.isFinite(day)) parts.push(`day ${day}`);
   }
+  if (memo) parts.push(`memo: "${memo}"`);
   if (opts.includeDetails && txn.details) {
-    parts.push(`details: "${txn.details}"`);
-  } else if (memo) {
-    parts.push(`memo: "${memo}"`);
+    const normalizedDetails = normalizeSegment(txn.details);
+    const alreadyShown =
+      normalizedDetails.length === 0 ||
+      normalizeSegment(description).includes(normalizedDetails) ||
+      (memo !== null && normalizeSegment(memo).includes(normalizedDetails));
+    if (!alreadyShown) parts.push(`details: "${txn.details}"`);
   }
   return parts.join(" | ");
 }

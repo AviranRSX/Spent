@@ -58,17 +58,27 @@ export function normalizedSamplingWeights(rows: RowResult[]): number[] {
   return rows.map((r) => ((r.source ?? "bank") === "card" ? (r.weight ?? 1) * scale : 1));
 }
 
+/** Results per gold row id among the rows passed in (its repeats). */
+export function repeatCounts(rows: RowResult[]): Map<number, number> {
+  const counts = new Map<number, number>();
+  for (const r of rows) counts.set(r.rowId, (counts.get(r.rowId) ?? 0) + 1);
+  return counts;
+}
+
 /**
- * Cell weights: the normalized sampling weight times the caller's
- * (category-balanced) weight, rescaled so the mean over the rows passed in is
- * 1. Cell counts and the prior strength m are then both in rows, and the
- * 20-row band rule reads as rows.
+ * Cell weights in gold rows: the normalized sampling weight times the
+ * caller's (category-balanced) weight, divided by the row's number of
+ * repeats, then rescaled so the total equals the number of distinct gold
+ * rows. A gold row contributes total weight 1 (times its card and balanced
+ * weights) across its repeats, so m is a pseudo-count of gold rows and the
+ * 20-row band rule reads as gold rows.
  */
 function cellWeights(rows: RowResult[], weights: number[]): number[] {
   const sampling = normalizedSamplingWeights(rows);
-  const raw = rows.map((_, i) => sampling[i] * weights[i]);
+  const reps = repeatCounts(rows);
+  const raw = rows.map((r, i) => (sampling[i] * weights[i]) / (reps.get(r.rowId) as number));
   const sum = raw.reduce((a, b) => a + b, 0);
-  return sum > 0 ? raw.map((w) => (w * rows.length) / sum) : raw;
+  return sum > 0 ? raw.map((w) => (w * reps.size) / sum) : raw;
 }
 
 /** v1 t* (lambda cost, r = 1) on the rows and weights given. */
@@ -195,7 +205,9 @@ export function descriptionFolds(rows: RowResult[], folds: number): number[] {
 /**
  * Prior strength m by grouped cross-validation: each fold is scored by a
  * policy fit on the other folds, and cvCost is the weighted mean held-out
- * cost over all rows. Ties go to the larger m (closer to the global policy).
+ * cost over all rows (v1 unit, repeats pooled as in v1). Ties go to the
+ * larger m: closer to the global policy, so the simpler choice wins when the
+ * data cannot tell them apart.
  */
 export function chooseStrength(
   rows: RowResult[],

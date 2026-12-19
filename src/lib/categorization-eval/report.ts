@@ -17,6 +17,7 @@ import {
   policyReviews,
   policyRowCost,
   predictedCategory,
+  repeatCounts,
   SHRINKAGE_GRID,
   tierOf,
   type ClassPolicy,
@@ -102,7 +103,11 @@ export interface LambdaEntry {
 
 export interface PerClassCategory {
   category: string;
-  /** Valid rows predicted as the category (all repeats). */
+  /**
+   * Gold rows predicted as the category: each result counts 1 / (its row's
+   * repeats), so a row predicted as the category in every repeat counts 1.
+   * Silent errors and accepted use the same unit.
+   */
   tuneRows: number;
   testRows: number;
   /** On test, unweighted: share of the category's predictions that are right. */
@@ -111,10 +116,7 @@ export interface PerClassCategory {
   reviewRate: number;
   silentErrors: number;
   accepted: number;
-  /**
-   * Clopper-Pearson 95% upper bound on silent errors among accepted test
-   * rows, with counts divided by the number of repeats.
-   */
+  /** Clopper-Pearson 95% upper bound on silent errors among accepted test gold rows. */
   upper: number;
   tier: Tier;
 }
@@ -379,27 +381,32 @@ function perClassCategory(
   test: RowResult[],
   t: number,
 ): PerClassCategory {
+  // Counts are in gold rows: repeats of one row are not independent, so each
+  // result counts 1 / (its row's repeats), as in the policy's cells.
+  const tuneReps = repeatCounts(tune);
+  const testReps = repeatCounts(test);
+  const goldRows = (rs: RowResult[], reps: Map<number, number>) =>
+    rs.reduce((s, r) => s + 1 / (reps.get(r.rowId) as number), 0);
   const mine = test.filter((r) => predictedCategory(r) === category);
   const accepted = (tt: number) => mine.filter((r) => r.confidence > tt);
   const acc = accepted(t);
-  const silentErrors = acc.filter((r) => !r.correct).length;
+  const n = goldRows(mine, testReps);
+  const nAccepted = goldRows(acc, testReps);
+  const silentErrors = goldRows(acc.filter((r) => !r.correct), testReps);
   const pointByT = [0, 1, 2, 3, 4, 5, 6].map((tt) => {
     const a = accepted(tt);
-    return a.length === 0 ? NaN : a.filter((r) => !r.correct).length / a.length;
+    return a.length === 0 ? NaN : goldRows(a.filter((r) => !r.correct), testReps) / goldRows(a, testReps);
   });
-  // Repeats of one gold row are not independent, so the bound counts rows
-  // per repeat (errors and accepted divided by the number of repeats).
-  const repeats = Math.max(1, new Set(test.map((r) => r.repeat)).size);
-  const upper = clopperPearsonUpper(silentErrors / repeats, acc.length / repeats);
+  const upper = clopperPearsonUpper(silentErrors, nAccepted);
   return {
     category,
-    tuneRows: tune.filter((r) => predictedCategory(r) === category).length,
-    testRows: mine.length,
-    accuracy: mine.length === 0 ? NaN : mine.filter((r) => r.correct).length / mine.length,
+    tuneRows: goldRows(tune.filter((r) => predictedCategory(r) === category), tuneReps),
+    testRows: n,
+    accuracy: n === 0 ? NaN : goldRows(mine.filter((r) => r.correct), testReps) / n,
     t,
-    reviewRate: mine.length === 0 ? NaN : (mine.length - acc.length) / mine.length,
+    reviewRate: n === 0 ? NaN : (n - nAccepted) / n,
     silentErrors,
-    accepted: acc.length,
+    accepted: nAccepted,
     upper,
     tier: tierOf({ upper, pointByT }),
   };
@@ -866,6 +873,7 @@ const KPI_HEADER = [
   "Invalid rate",
 ];
 
+const count = (x: number) => (Math.abs(x - Math.round(x)) < 1e-9 ? String(Math.round(x)) : x.toFixed(1));
 const mText = (m: number) => (m === Infinity ? "infinity" : String(m));
 const pct = (x: number) => (Number.isFinite(x) ? `${(100 * x).toFixed(1)}%` : "n/a");
 
@@ -876,7 +884,7 @@ function renderPerClass(variants: VariantReport[]): string[] {
     "## Per-category thresholds",
     "",
     "A row predicted as category c with confidence k is reviewed when k <= t_c; an invalid or missing prediction is always reviewed. t_c minimizes the expected lambda-10 cost under an empirical-Bayes posterior error rate per (category, confidence) cell, shrunk toward the pooled rate with strength m chosen by 5-fold cross-validation grouped by description on tune. Cells weight card rows by their sampling weights normalized to the card share.",
-    "Category columns are on test, unweighted, keyed by the predicted category: accuracy is the share of its predictions that are right; Upper is the Clopper-Pearson 95% upper bound on the silent-error rate among accepted rows, with counts divided by the number of repeats (repeats of a row are not independent). Tiers: reliable (upper bound below 5%), unreliable (silent-error rate above 10% at every t_c < 7), else normal.",
+    "Category columns are on test, unweighted, keyed by the predicted category: accuracy is the share of its predictions that are right; Counts are gold rows (each result counts 1 / its row's repeats, so they can be fractional); Upper is the Clopper-Pearson 95% upper bound on the silent-error rate among accepted gold rows. Tiers: reliable (upper bound below 5%), unreliable (silent-error rate above 10% at every t_c < 7), else normal.",
     "The per-category policy replaces the global t* only if, on test, it lowers the category-balanced cost, does not raise the silent error rate, and the paired bootstrap 95% interval of the cost difference lies below zero.",
     "",
   ];
@@ -891,12 +899,12 @@ function renderPerClass(variants: VariantReport[]): string[] {
         ["Category", "Tune rows", "Test rows", "Accuracy", "t_c", "Review rate", "Silent errors", "Upper", "Tier"],
         p.categories.map((x) => [
           x.category,
-          String(x.tuneRows),
-          String(x.testRows),
+          count(x.tuneRows),
+          count(x.testRows),
           pct(x.accuracy),
           String(x.t),
           pct(x.reviewRate),
-          `${x.silentErrors} of ${x.accepted}`,
+          `${count(x.silentErrors)} of ${count(x.accepted)}`,
           pct(x.upper),
           x.tier,
         ]),

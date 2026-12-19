@@ -223,3 +223,22 @@ test("the sweep reports per-category thresholds and the global comparison", () =
   assert.equal(without.variants["V0@run-a"].perClass, null);
   assert.doesNotMatch(renderComparison(without), /## Per-category thresholds/);
 });
+
+test("cells count gold rows: three repeats give the same thresholds as one", () => {
+  // Band edge: 12 gold rows at confidence 3 stay under the 20-row band rule
+  // only when repeats are not counted three times.
+  const once = [
+    ...cell("A", 3, 12, 3),
+    ...cell("A", 1, 6, 1),
+    ...cell("B", 3, 2),
+    ...cell("B", 6, 10, 1),
+    ...cell("C", 2, 3),
+  ];
+  const thrice = [0, 1, 2].flatMap((repeat) => once.map((r) => ({ ...r, repeat })));
+  for (const m of [0, 2, 5, 20, 50]) {
+    const a = ct.fitClassPolicy(once, ones(once), { ...OPTS, m });
+    const b = ct.fitClassPolicy(thrice, ones(thrice), { ...OPTS, m });
+    assert.deepEqual(b.byClass, a.byClass, `m = ${m}`);
+    assert.equal(b.global, a.global);
+  }
+});

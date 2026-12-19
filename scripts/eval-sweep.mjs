@@ -1,0 +1,114 @@
+// `npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0] [--out <dir>]`:
+// reads rows.jsonl from benchmark run folders, sweeps the review threshold and
+// compares every variant with the baseline. No model calls, no database.
+// Writes sweep.md and sweep.json into the first run's folder.
+import fs from "node:fs";
+import { registerHooks } from "node:module";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { outIsSafe, UsageError } from "./eval/cli-support.mjs";
+
+const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "src");
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (
+      specifier.startsWith(".") &&
+      path.extname(specifier) === "" &&
+      context.parentURL?.includes("/src/")
+    ) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+function parse(argv, env) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: { baseline: { type: "string" }, out: { type: "string" } },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (error) {
+    throw new UsageError(error.message);
+  }
+  if (parsed.positionals.length === 0) {
+    throw new UsageError("Usage: npm run eval:sweep -- <run-id> [<run-id> ...] [--baseline V0] [--out <dir>]");
+  }
+  const dataDir = env.SPENT_DATA_DIR ? path.resolve(env.SPENT_DATA_DIR) : path.resolve("data");
+  const out = path.resolve(parsed.values.out ?? path.join(dataDir, "eval"));
+  return { runs: parsed.positionals, baseline: parsed.values.baseline ?? "V0", out };
+}
+
+/** A run id under <out>/runs/, or a path to a run folder. */
+function resolveRun(out, id) {
+  const underRuns = path.join(out, "runs", id);
+  for (const dir of [underRuns, path.resolve(id)]) {
+    if (fs.existsSync(path.join(dir, "rows.jsonl"))) return dir;
+  }
+  throw new UsageError(`Run not found (no rows.jsonl): ${id} (looked in ${underRuns})`);
+}
+
+function readRows(dir) {
+  return fs
+    .readFileSync(path.join(dir, "rows.jsonl"), "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line, i) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        throw new UsageError(`${path.join(dir, "rows.jsonl")}: line ${i + 1} is not JSON`);
+      }
+    });
+}
+
+async function main() {
+  const args = parse(process.argv.slice(2), process.env);
+  const dirs = [...new Set(args.runs.map((id) => resolveRun(args.out, id)))];
+
+  const rows = [];
+  const owner = new Map();
+  for (const dir of dirs) {
+    const runRows = readRows(dir);
+    for (const variant of new Set(runRows.map((r) => r.variant))) {
+      if (owner.has(variant)) {
+        throw new UsageError(
+          `Variant ${variant} appears in more than one run (${path.basename(owner.get(variant))} and ${path.basename(dir)}). Pass runs whose variant ids are distinct.`
+        );
+      }
+      owner.set(variant, dir);
+    }
+    rows.push(...runRows);
+  }
+
+  const target = dirs[0];
+  if (!outIsSafe(target)) {
+    throw new UsageError(
+      `Refusing to write to ${target}: it must be git-ignored, outside a git work tree, or under the OS temp dir.`
+    );
+  }
+
+  const report = await import(pathToFileURL(path.join(SRC_ROOT, "lib/categorization-eval/report.ts")).href);
+  let comparison;
+  try {
+    comparison = report.compareVariants(rows, args.baseline);
+  } catch (error) {
+    throw new UsageError(error.message);
+  }
+  const json = { runs: dirs.map((d) => path.basename(d)), ...comparison };
+  fs.writeFileSync(path.join(target, "sweep.json"), `${JSON.stringify(json, null, 2)}\n`);
+  fs.writeFileSync(path.join(target, "sweep.md"), report.renderComparison(comparison));
+  console.log(`Sweep written to ${path.join(target, "sweep.md")}`);
+}
+
+try {
+  await main();
+} catch (error) {
+  console.error(error instanceof UsageError ? error.message : error);
+  process.exitCode = 1;
+}

@@ -17,6 +17,13 @@ export interface TransactionForCategorization {
   amount: number;
   currency: string;
   memo?: string | null;
+  /** Signed charged amount (negative is money out). Used to render direction. */
+  signedAmount?: number;
+  /** ISO date (YYYY-MM-DD). */
+  date?: string;
+  source?: { kind: "bank" | "card"; institution: string };
+  /** Extra bank-provided details, rendered only when the variant asks for it. */
+  details?: string | null;
 }
 
 export interface CategoryForCategorization {

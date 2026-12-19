@@ -1,5 +1,10 @@
 import "server-only";
 
+import {
+  BASELINE_RENDER,
+  renderTransactionLine,
+  type RenderOptions,
+} from "./prompt-render";
 import type {
   CategoryForCategorization,
   MatchingDescriptionHistory,
@@ -87,28 +92,51 @@ ${lines}
 `;
 }
 
-const CONFIDENCE_BLOCK = `Confidence scale (integer 1-7):
+const BASELINE_CONFIDENCE_BLOCK = `Confidence scale (integer 1-7):
 - 7: certain. Well-known merchant, clearly fits this category.
 - 5-6: confident. Reasonable inference, minor ambiguity.
 - 4: moderate. The category fits but other categories are plausible.
 - 1-3: uncertain. Description is generic, merchant is unknown, or several categories could fit. Be honest - when in doubt give 1-3.`;
+
+const ANCHORED_CONFIDENCE_BLOCK = `Confidence scale (integer 1-7):
+- 7: certain. Well-known merchant, clearly fits this category.
+- 5-6: confident. Reasonable inference, minor ambiguity.
+- 4: moderate. The category fits but other categories are plausible.
+- 1-3: uncertain. Description is generic, merchant is unknown, or several categories could fit. Be honest - when in doubt give 1-3.
+- A generic description with no details: at most 3.`;
+
+export interface PromptVariantOptions {
+  render: RenderOptions;
+  confidenceRubric?: "baseline" | "anchored";
+  examplesByIndex?: Map<number, Array<{ line: string; categoryName: string }>>;
+}
 
 export function buildCategorizationPrompt(
   transactions: TransactionForCategorization[],
   categories: CategoryForCategorization[],
   allowProposals = false,
   pastCorrections: PastCorrection[] = [],
-  matchingHistory: MatchingDescriptionHistory[] = []
+  matchingHistory: MatchingDescriptionHistory[] = [],
+  variant: PromptVariantOptions = { render: BASELINE_RENDER }
 ): string {
+  const CONFIDENCE_BLOCK =
+    variant.confidenceRubric === "anchored"
+      ? ANCHORED_CONFIDENCE_BLOCK
+      : BASELINE_CONFIDENCE_BLOCK;
   const categoriesBlock = renderCategories(categories);
   const correctionsBlock = renderCorrections(pastCorrections);
   const matchingHistoryBlock = renderMatchingHistory(matchingHistory);
 
   const transactionLines = transactions
-    .map(
-      (t, i) =>
-        `${i}: "${t.description}" | ${t.currency} ${Math.abs(t.amount).toFixed(2)}${t.memo ? ` | memo: "${t.memo}"` : ""}`
-    )
+    .map((t, i) => {
+      const line = renderTransactionLine(t, i, variant.render);
+      const examples = variant.examplesByIndex?.get(i);
+      if (!examples || examples.length === 0) return line;
+      const rendered = examples
+        .map((e) => `"${e.line}" → ${e.categoryName}`)
+        .join("\n");
+      return `${line}\nExamples:\n${rendered}`;
+    })
     .join("\n");
 
   if (!allowProposals) {

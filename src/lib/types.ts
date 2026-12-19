@@ -58,6 +58,8 @@ export interface Category {
   description: string | null;
   /** Counts both ways: rows of the other kind may be filed here (e.g. rent as expense or income). */
   signed: boolean;
+  /** Id of the everyday expense leaf this trip-only leaf stands for on a trip, or null. */
+  tripVersionOf: number | null;
 }
 
 export type CategoryViewMode = "collapsed" | "expanded";

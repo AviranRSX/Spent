@@ -38,10 +38,10 @@ test.after(() => {
 });
 
 const { getDb } = await import("../src/server/db/index.ts");
-const { getAllCategories } = await import("../src/server/db/queries/categories.ts");
+const { deleteCategory, getAllCategories } = await import("../src/server/db/queries/categories.ts");
 const { loadGoldSet } = await import("../src/server/eval/gold-set.ts");
 const { runVariant } = await import("../src/server/eval/runner.ts");
-const { loadTripVersions, scoringLabel } = await import("../src/server/eval/trip-versions.ts");
+const { loadTripVersions, scoringLabel, tripVersionIdsByName } = await import("../src/server/eval/trip-versions.ts");
 const { buildCategorizationPrompt, SYSTEM_PROMPT } = await import("../src/server/ai/prompts.ts");
 const { VARIANTS, combineVariants } = await import("../src/server/ai/prompt-variants.ts");
 
@@ -648,11 +648,29 @@ function addCategory(env, name, kind, parentId = null, signed = 0) {
 function seedTripWorkspace(name) {
   const env = seedWorkspace(name);
   const trips = addCategory(env, "Trips & Travel", "expense");
-  addCategory(env, "Trip Restaurants", "expense", trips, 1);
-  addCategory(env, "Trip Groceries", "expense", trips);
+  const tripRestaurants = addCategory(env, "Trip Restaurants", "expense", trips, 1);
+  const tripGroceries = addCategory(env, "Trip Groceries", "expense", trips);
   // Not a trip version: "Planning" is not an expense category.
   addCategory(env, "Trip Planning", "expense", trips);
+  linkTripVersion(tripRestaurants, env.cats.Restaurants);
+  linkTripVersion(tripGroceries, env.cats.Groceries);
   return env;
+}
+
+/** Sets `trip_version_of`, as migration 030 or the settings link would. */
+function linkTripVersion(tripId, everydayId) {
+  getDb().prepare("UPDATE categories SET trip_version_of = ? WHERE id = ?").run(everydayId, tripId);
+}
+
+/** Rows shaped like `loadTripVersions` reads them, for the name rule. */
+function tripRuleRows(ws) {
+  return getDb()
+    .prepare(
+      `SELECT c.id, c.name, c.kind, c.parent_id AS parentId,
+              EXISTS (SELECT 1 FROM categories ch WHERE ch.parent_id = c.id) AS hasChildren
+         FROM categories c WHERE c.workspace_id = ? AND c.kind = 'expense'`
+    )
+    .all(ws);
 }
 
 /** Renders the real prompt, as the providers do, and reports it through onPrompt. */
@@ -669,23 +687,16 @@ function renderingProvider(answer) {
   };
 }
 
-test("loadTripVersions maps Trip <X> leaves to the everyday category, per workspace", () => {
+test("loadTripVersions reads trip_version_of, per workspace", () => {
   const env = seedTripWorkspace("TripVersionsWs");
   const trips = env.cats["Trips & Travel"];
-  // Everyday category at the top level (no parent, no children): still matches.
-  addCategory(env, "Trip Utilities", "expense", trips);
-  // A Trip leaf with no parent is not a trip version.
-  addCategory(env, "Trip Lonely", "expense");
-  addCategory(env, "Lonely", "expense");
-  // <X> has children: not an everyday leaf.
-  addCategory(env, "Trip Food", "expense", trips);
-  // <X> is itself a trip version.
-  addCategory(env, "Trip Trip Groceries", "expense", trips);
-  // Income: never a trip version.
-  addCategory(env, "Trip Salary", "income", trips);
+  // Everyday category at the top level (no parent, no children).
+  linkTripVersion(addCategory(env, "Trip Utilities", "expense", trips), env.cats.Utilities);
+  // Named like a trip version but not linked: an ordinary category.
+  addCategory(env, "Trip Interest Free", "expense", trips);
   const other = seedWorkspace("TripVersionsOtherWs");
   const otherTrips = addCategory(other, "Trips & Travel", "expense");
-  addCategory(other, "Trip Restaurants", "expense", otherTrips);
+  linkTripVersion(addCategory(other, "Trip Restaurants", "expense", otherTrips), other.cats.Restaurants);
 
   const versions = loadTripVersions(env.ws);
   assert.deepEqual(
@@ -699,9 +710,37 @@ test("loadTripVersions maps Trip <X> leaves to the everyday category, per worksp
   assert.deepEqual([...loadTripVersions(other.ws).entries()], [["Trip Restaurants", "Restaurants"]]);
   assert.equal(loadTripVersions(seedWorkspace("NoTripsWs").ws).size, 0);
 
+  // Deleting the everyday category unlinks its trip version, which is then ordinary.
+  assert.equal(deleteCategory(env.ws, env.cats.Utilities).ok, true);
+  assert.ok(!loadTripVersions(env.ws).has("Trip Utilities"));
+
   assert.equal(scoringLabel("Trip Restaurants", versions), "Restaurants");
   assert.equal(scoringLabel("Restaurants", versions), "Restaurants");
   assert.equal(scoringLabel("Trip Planning", versions), "Trip Planning");
+});
+
+test("tripVersionIdsByName links Trip <X> leaves by name (fallback without the column)", () => {
+  const env = seedTripWorkspace("TripNameRuleWs");
+  const trips = env.cats["Trips & Travel"];
+  // Everyday category at the top level (no parent, no children): still matches.
+  const tripUtilities = addCategory(env, "Trip Utilities", "expense", trips);
+  // A Trip leaf with no parent is not a trip version.
+  addCategory(env, "Trip Lonely", "expense");
+  addCategory(env, "Lonely", "expense");
+  // <X> has children: not an everyday leaf.
+  addCategory(env, "Trip Food", "expense", trips);
+  // <X> is itself a trip version.
+  addCategory(env, "Trip Trip Groceries", "expense", trips);
+
+  const byName = tripVersionIdsByName(tripRuleRows(env.ws));
+  assert.deepEqual(
+    [...byName.entries()].sort((a, b) => a[0] - b[0]),
+    [
+      [env.cats["Trip Restaurants"], env.cats.Restaurants],
+      [env.cats["Trip Groceries"], env.cats.Groceries],
+      [tripUtilities, env.cats.Utilities],
+    ].sort((a, b) => a[0] - b[0])
+  );
 });
 
 test("loadTripVersions overrides link a trip leaf the name rule misses", () => {

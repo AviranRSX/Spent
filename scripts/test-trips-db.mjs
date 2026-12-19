@@ -643,3 +643,168 @@ test("home needs-attention counts include transactions that need a trip", async 
     1
   );
 });
+
+test("migration links Trip X to X by name", () => {
+  const edgeDir = mkdtempSync(path.join(tmpRoot, "spent-trip-versions-edge-"));
+  const db = new Database(path.join(edgeDir, "edge.db"));
+  try {
+    const files = readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
+    const run = (file) => {
+      db.pragma("foreign_keys = OFF");
+      db.exec(readFileSync(path.join(migrationsDir, file), "utf8"));
+      db.pragma("foreign_keys = ON");
+    };
+    for (const file of files.filter((f) => f < "030")) run(file);
+
+    const insert = db.prepare(
+      `INSERT INTO categories (workspace_id, parent_id, name, color, icon, kind, budget_mode)
+       VALUES (?, ?, ?, '#123456', 'circle-dot', ?, 'tracking')`
+    );
+    const add = (ws, name, parentId = null, kind = "expense") =>
+      Number(insert.run(ws, parentId, name, kind).lastInsertRowid);
+    const idOf = (ws, name, kind = "expense") =>
+      db.prepare("SELECT id FROM categories WHERE workspace_id = ? AND name = ? AND kind = ?").get(ws, name, kind).id;
+
+    const trips1 = idOf(1, "Trips & Travel");
+    // Everyday leaf under a group.
+    const tripRestaurants = add(1, "Trip Restaurants", trips1);
+    // Everyday leaf at the top level.
+    const bakeries = add(1, "Bakeries");
+    const tripBakeries = add(1, "Trip Bakeries", trips1);
+    // A Trip leaf with no parent is not a trip version.
+    const tripGroceries = add(1, "Trip Groceries");
+    // <X> has children.
+    const tripFood = add(1, "Trip Food", trips1);
+    // <X> is itself a trip version.
+    const tripTripRestaurants = add(1, "Trip Trip Restaurants", trips1);
+    // No <X> at all.
+    const tripNothing = add(1, "Trip Nothing Here", trips1);
+
+    // Workspace 2: same names, but its everyday Restaurants is missing.
+    db.prepare("INSERT INTO workspaces (id, name, slug) VALUES (2, 'Other', 'other')").run();
+    const trips2 = add(2, "Trips & Travel");
+    const tripRestaurants2 = add(2, "Trip Restaurants", trips2);
+    // Income is never linked.
+    const salary2 = add(2, "Pay", null, "income");
+    const tripPay2 = add(2, "Trip Pay", trips2, "income");
+
+    run("030_trip_versions.sql");
+
+    const linkOf = (id) =>
+      db.prepare("SELECT trip_version_of AS v FROM categories WHERE id = ?").get(id).v;
+    assert.equal(linkOf(tripRestaurants), idOf(1, "Restaurants"));
+    assert.equal(linkOf(tripBakeries), bakeries);
+    assert.equal(linkOf(tripGroceries), null);
+    assert.equal(linkOf(tripFood), null);
+    assert.equal(linkOf(tripTripRestaurants), null);
+    assert.equal(linkOf(tripNothing), null);
+    assert.equal(linkOf(tripRestaurants2), null);
+    assert.equal(linkOf(tripPay2), null);
+    assert.equal(linkOf(salary2), null);
+    assert.equal(
+      db.prepare("SELECT COUNT(*) AS n FROM categories WHERE trip_version_of IS NOT NULL").get().n,
+      2
+    );
+  } finally {
+    db.close();
+    rmSync(edgeDir, { recursive: true, force: true });
+  }
+});
+
+const { deleteCategory, getAllCategories, getCategoryById, setTripVersionOf } = await import(
+  "../src/server/db/queries/categories.ts"
+);
+
+function tripVersionFixture(name) {
+  const db = getDb();
+  const ws = createWorkspace(name);
+  const trips = getCategoryByName(ws.id, "Trips & Travel", "expense");
+  const insert = db.prepare(
+    `INSERT INTO categories (workspace_id, parent_id, name, color, icon, kind)
+     VALUES (?, ?, ?, '#123456', 'circle-dot', ?)`
+  );
+  const add = (catName, parentId = null, kind = "expense") =>
+    Number(insert.run(ws.id, parentId, catName, kind).lastInsertRowid);
+  return { db, ws, trips, add };
+}
+
+test("setTripVersionOf refuses a second trip version for the same everyday category", () => {
+  const { ws, trips, add } = tripVersionFixture("Trip versions link test");
+  const restaurants = getCategoryByName(ws.id, "Restaurants", "expense");
+  const groceries = getCategoryByName(ws.id, "Groceries", "expense");
+  const food = { id: add("Synthetic Group") };
+  add("Synthetic Child", food.id);
+  const tripRestaurants = add("Trip Restaurants", trips.id);
+  const tripDining = add("Trip Dining", trips.id);
+  const topLevel = add("Loose Leaf");
+  const salary = getAllCategories(ws.id, "income")[0];
+
+  assert.deepEqual(setTripVersionOf(ws.id, tripRestaurants, restaurants.id), { ok: true });
+  assert.equal(getCategoryById(ws.id, tripRestaurants).tripVersionOf, restaurants.id);
+  assert.equal(getCategoryById(ws.id, restaurants.id).tripVersionOf, null);
+  assert.equal(
+    getAllCategories(ws.id, "expense").find((c) => c.id === tripRestaurants).tripVersionOf,
+    restaurants.id
+  );
+  assert.equal(getCategoryByName(ws.id, "Trip Restaurants", "expense").tripVersionOf, restaurants.id);
+
+  assert.deepEqual(setTripVersionOf(ws.id, tripDining, restaurants.id), {
+    ok: false,
+    reason: "already-has-version",
+  });
+  // Relinking the same pair is fine.
+  assert.deepEqual(setTripVersionOf(ws.id, tripRestaurants, restaurants.id), { ok: true });
+
+  assert.deepEqual(setTripVersionOf(ws.id, tripDining, tripDining), { ok: false, reason: "self" });
+  assert.deepEqual(setTripVersionOf(ws.id, tripDining, 9_999_999), { ok: false, reason: "not-found" });
+  assert.deepEqual(setTripVersionOf(ws.id, 9_999_999, groceries.id), { ok: false, reason: "not-found" });
+  // The trip version needs a parent and no children; the everyday target no children.
+  assert.deepEqual(setTripVersionOf(ws.id, topLevel, groceries.id), { ok: false, reason: "not-leaf" });
+  assert.deepEqual(setTripVersionOf(ws.id, trips.id, groceries.id), { ok: false, reason: "not-leaf" });
+  assert.deepEqual(setTripVersionOf(ws.id, tripDining, food.id), { ok: false, reason: "not-leaf" });
+  // A trip version cannot be an everyday target, and an everyday target cannot become a trip version.
+  assert.deepEqual(setTripVersionOf(ws.id, tripDining, tripRestaurants), { ok: false, reason: "not-leaf" });
+  assert.deepEqual(setTripVersionOf(ws.id, restaurants.id, groceries.id), { ok: false, reason: "not-leaf" });
+  assert.deepEqual(setTripVersionOf(ws.id, tripDining, salary.id), { ok: false, reason: "not-expense" });
+  // A top-level everyday leaf is a valid target.
+  assert.deepEqual(setTripVersionOf(ws.id, tripDining, topLevel), { ok: true });
+
+  // Another workspace cannot see these ids.
+  const other = createWorkspace("Trip versions other ws");
+  assert.deepEqual(setTripVersionOf(other.id, tripDining, groceries.id), { ok: false, reason: "not-found" });
+
+  // Null unlinks, and then the everyday category takes a new trip version.
+  assert.deepEqual(setTripVersionOf(ws.id, tripRestaurants, null), { ok: true });
+  assert.equal(getCategoryById(ws.id, tripRestaurants).tripVersionOf, null);
+  assert.deepEqual(setTripVersionOf(ws.id, tripDining, restaurants.id), { ok: true });
+});
+
+test("deleting the everyday category clears trip_version_of", () => {
+  const { db, ws, trips, add } = tripVersionFixture("Trip versions delete test");
+  const bakeries = add("Bakeries");
+  const tripBakeries = add("Trip Bakeries", trips.id);
+  assert.deepEqual(setTripVersionOf(ws.id, tripBakeries, bakeries), { ok: true });
+  assert.equal(deleteCategory(ws.id, bakeries).ok, true);
+  const after = getCategoryById(ws.id, tripBakeries);
+  assert.equal(after.tripVersionOf, null);
+  assert.equal(after.parentId, trips.id);
+
+  // Holds even when foreign keys are off (the phone's sql.js copy does not enforce them).
+  const cafes = add("Cafes");
+  const tripCafes = add("Trip Cafes", trips.id);
+  assert.deepEqual(setTripVersionOf(ws.id, tripCafes, cafes), { ok: true });
+  db.pragma("foreign_keys = OFF");
+  try {
+    assert.equal(deleteCategory(ws.id, cafes).ok, true);
+  } finally {
+    db.pragma("foreign_keys = ON");
+  }
+  assert.equal(getCategoryById(ws.id, tripCafes).tripVersionOf, null);
+
+  // Deleting the trip version leaves the everyday category alone.
+  const pastries = add("Pastries");
+  const tripPastries = add("Trip Pastries", trips.id);
+  assert.deepEqual(setTripVersionOf(ws.id, tripPastries, pastries), { ok: true });
+  assert.equal(deleteCategory(ws.id, tripPastries).ok, true);
+  assert.equal(getCategoryById(ws.id, pastries).tripVersionOf, null);
+});

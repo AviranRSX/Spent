@@ -322,6 +322,7 @@ const LEUMI_COLUMN_HEADERS = {
   debit: ["בחובה", "חובה"],
   credit: ["בזכות", "זכות"],
   note: ["הערה"],
+  info: ["מידע נוסף"],
 };
 
 function leumiColumns(row) {
@@ -402,7 +403,8 @@ function parseLeumiBankAccount(workbook, sourceLabel) {
         chargedAmount: rawAmount,
         chargedCurrency: "ILS",
         description,
-        memo: asText(cell(vals, columns.note)) || undefined,
+        memo:
+          normalizeDescription([cell(vals, columns.note), cell(vals, columns.info)]) || undefined,
         type: "normal",
         status: "completed",
         identifier: asText(cell(vals, columns.reference)) || undefined,

@@ -93,6 +93,7 @@ export function insertTransactions(
       charged_amount = CASE WHEN transactions.status = 'pending' THEN excluded.charged_amount ELSE transactions.charged_amount END,
       processed_date = CASE WHEN transactions.status = 'pending' THEN excluded.processed_date ELSE transactions.processed_date END,
       kind = transactions.kind,
+      memo = COALESCE(NULLIF(transactions.memo, ''), excluded.memo),
       updated_at = CASE WHEN transactions.status = 'pending' THEN datetime('now') ELSE transactions.updated_at END
   `);
 

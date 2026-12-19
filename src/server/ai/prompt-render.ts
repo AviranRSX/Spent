@@ -68,8 +68,15 @@ export function renderTransactionLine(
   const magnitude = Math.abs(txn.amount).toFixed(2);
   let amountPart = `${txn.currency} ${magnitude}`;
   if (opts.includeDirection) {
-    const direction = signed < 0 ? " (out)" : signed > 0 ? " (in)" : "";
-    amountPart = `${signed < 0 ? "-" : ""}${magnitude} ${txn.currency}${direction}`;
+    if (txn.source?.kind === "card") {
+      // Card exports store purchases negative and refunds positive. A refund
+      // is money back on a purchase, not income, so it never renders as "in".
+      const direction = signed < 0 ? " (purchase)" : signed > 0 ? " (refund)" : "";
+      amountPart = `${magnitude} ${txn.currency}${direction}`;
+    } else {
+      const direction = signed < 0 ? " (out)" : signed > 0 ? " (in)" : "";
+      amountPart = `${signed < 0 ? "-" : ""}${magnitude} ${txn.currency}${direction}`;
+    }
   }
 
   const parts = [`${index}: "${description}"`, amountPart];

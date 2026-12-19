@@ -42,6 +42,19 @@ export interface KpiSet {
   unweighted: Summary;
 }
 
+/** Row-weighted by the card sampling weights, so it describes the real card mix. */
+export interface CardMix {
+  t: number;
+  rows: number;
+  accuracy: number;
+  silentErrorRate: number;
+}
+
+export interface SourceKpis {
+  atT4: KpiSet;
+  atTStar: KpiSet | null;
+}
+
 export interface HalfReport {
   rows: number;
   distinctRows: number;
@@ -51,8 +64,16 @@ export interface HalfReport {
   atT4: KpiSet;
   /** At the variant's tune t*; null when there is no tune t*. */
   atTStar: KpiSet | null;
+  /**
+   * The same KPI block on each source's rows alone, category-balanced within
+   * that source.
+   */
+  bySource: Record<string, SourceKpis>;
+  /** Card rows weighted by their sampling weights; null without card rows. */
+  cardMix: { atT4: CardMix; atTStar: CardMix | null } | null;
   /** At t* when there is one, otherwise at t = 4. */
   splits: {
+    source: Record<string, KpiSet>;
     provider: Record<string, KpiSet>;
     kind: Record<string, KpiSet>;
     categorySource: Record<string, KpiSet>;
@@ -140,6 +161,9 @@ export interface Comparison {
 }
 
 const isInvalid = (r: RowResult) => r.invalid || r.predicted === null;
+// Rows written before source and weight were recorded are bank rows.
+const sourceOf = (r: RowResult) => r.source ?? "bank";
+const samplingWeight = (r: RowResult) => r.weight ?? 1;
 const effCorrect = (r: RowResult) => !isInvalid(r) && r.correct;
 
 function isExcluded(r: SweepRow): boolean {
@@ -173,6 +197,38 @@ function kpiSet(rows: RowResult[], weights: Map<number, number>, t: number): Kpi
   };
 }
 
+function groupBy(rows: RowResult[], key: (r: RowResult) => string): Map<string, RowResult[]> {
+  const groups = new Map<string, RowResult[]>();
+  for (const r of rows) {
+    const k = key(r);
+    if (!groups.has(k)) groups.set(k, []);
+    (groups.get(k) as RowResult[]).push(r);
+  }
+  return groups;
+}
+
+function bySource(rows: RowResult[], tStar: number | null): Record<string, SourceKpis> {
+  const groups = groupBy(rows, sourceOf);
+  const out: Record<string, SourceKpis> = {};
+  for (const k of [...groups.keys()].sort()) {
+    const rs = groups.get(k) as RowResult[];
+    const w = weightById(rs);
+    out[k] = { atT4: kpiSet(rs, w, PRODUCTION_T), atTStar: tStar === null ? null : kpiSet(rs, w, tStar) };
+  }
+  return out;
+}
+
+function cardMixAt(cards: RowResult[], t: number): CardMix {
+  const s = summarize(cards, { t, lambda: DECISION_LAMBDA, weights: cards.map(samplingWeight) });
+  return { t, rows: cards.length, accuracy: s.accuracy, silentErrorRate: s.silentErrorRate };
+}
+
+function cardMixOf(rows: RowResult[], tStar: number | null): HalfReport["cardMix"] {
+  const cards = rows.filter((r) => sourceOf(r) === "card");
+  if (cards.length === 0) return null;
+  return { atT4: cardMixAt(cards, PRODUCTION_T), atTStar: tStar === null ? null : cardMixAt(cards, tStar) };
+}
+
 function sweepOf(rows: RowResult[], weights: Map<number, number>, lambda: number) {
   return sweepThreshold(
     rows,
@@ -187,12 +243,7 @@ function splitBy(
   t: number,
   key: (r: RowResult) => string,
 ): Record<string, KpiSet> {
-  const groups = new Map<string, RowResult[]>();
-  for (const r of rows) {
-    const k = key(r);
-    if (!groups.has(k)) groups.set(k, []);
-    (groups.get(k) as RowResult[]).push(r);
-  }
+  const groups = groupBy(rows, key);
   const out: Record<string, KpiSet> = {};
   for (const k of [...groups.keys()].sort()) out[k] = kpiSet(groups.get(k) as RowResult[], weights, t);
   return out;
@@ -285,7 +336,10 @@ function variantReport(entry: Entry, lambdas: number[]): VariantReport {
       sweep: sweepOf(rows, weights, DECISION_LAMBDA),
       atT4: kpiSet(rows, weights, PRODUCTION_T),
       atTStar: tStar === null ? null : kpiSet(rows, weights, tStar),
+      bySource: bySource(rows, tStar),
+      cardMix: cardMixOf(rows, tStar),
       splits: {
+        source: splitBy(rows, weights, tSplit, sourceOf),
         provider: splitBy(rows, weights, tSplit, (r) => r.provider),
         kind: splitBy(rows, weights, tSplit, (r) => r.naturalKind),
         categorySource: splitBy(rows, weights, tSplit, (r) => r.categorySource),
@@ -693,9 +747,45 @@ export function renderComparison(c: Comparison): string {
   lines.push(
     ...table(["Variant", "Half", ...KPI_HEADER, "Prompt tokens per row", "Wall ms per row"], kpiBody),
     "",
-    "## Reliability (accuracy per confidence level, unweighted)",
+    "## KPIs by source",
+    "",
+    "The KPI block on each source's rows alone, category-balanced within the source and half.",
     "",
   );
+  const sourceBody: string[][] = [];
+  for (const v of variants) {
+    for (const half of HALVES) {
+      const h = v.halves[half];
+      if (!h) continue;
+      for (const [source, k] of Object.entries(h.bySource)) {
+        sourceBody.push([v.label, half, source, ...kpiCells(k.atT4)]);
+        if (k.atTStar && k.atTStar.t !== PRODUCTION_T) {
+          sourceBody.push([v.label, `${half} (t*)`, source, ...kpiCells(k.atTStar)]);
+        }
+      }
+    }
+  }
+  lines.push(...table(["Variant", "Half", "Source", ...KPI_HEADER], sourceBody), "");
+  const mixBody: string[][] = [];
+  for (const v of variants) {
+    for (const half of HALVES) {
+      const mix = v.halves[half]?.cardMix;
+      if (!mix) continue;
+      for (const [label, m] of [[half, mix.atT4], [`${half} (t*)`, mix.atTStar]] as const) {
+        if (!m || (label !== half && m.t === PRODUCTION_T)) continue;
+        mixBody.push([v.label, label, "card mix (sampling-weighted)", String(m.t), String(m.rows), fmt(m.accuracy), fmt(m.silentErrorRate)]);
+      }
+    }
+  }
+  if (mixBody.length > 0) {
+    lines.push(
+      "Card rows weighted by their sampling weights (1 / inclusion probability), so the figures describe the real card mix rather than the sample.",
+      "",
+      ...table(["Variant", "Half", "Line", "t", "Rows", "Accuracy", "Silent error rate"], mixBody),
+      "",
+    );
+  }
+  lines.push("## Reliability (accuracy per confidence level, unweighted)", "");
   const relBody: string[][] = [];
   for (const v of variants) {
     for (const half of HALVES) {
@@ -717,6 +807,7 @@ export function renderComparison(c: Comparison): string {
       const h = v.halves[half];
       if (!h) continue;
       for (const [by, groups] of [
+        ["source", h.splits.source],
         ["bank", h.splits.provider],
         ["kind", h.splits.kind],
         ["category source", h.splits.categorySource],

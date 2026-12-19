@@ -180,3 +180,39 @@ test("anchored rubric", () => {
   );
   assert.ok(out.includes("- A generic description with no details: at most 3."));
 });
+
+test("V2 renders a card refund as refund", () => {
+  const card = { kind: "card", institution: "Max" };
+  const v2 = { ...BASELINE_RENDER, includeDirection: true, includeSource: true };
+  const refund = renderTransactionLine(
+    { description: "Synthetic Shop", amount: 35, signedAmount: 35, currency: "ILS", source: card },
+    0,
+    v2
+  );
+  assert.equal(refund, '0: "Synthetic Shop" | 35.00 ILS (refund) | card: Max');
+  assert.ok(!refund.includes("(in)"));
+  // The spec renders card rows with the absolute amount.
+  assert.equal(
+    renderTransactionLine(
+      { description: "Synthetic Shop", amount: -120, signedAmount: -120, currency: "ILS", source: card },
+      1,
+      v2
+    ),
+    '1: "Synthetic Shop" | 120.00 ILS (purchase) | card: Max'
+  );
+  // Bank rows keep v1's signed amount with in and out.
+  const bank = { kind: "bank", institution: "Leumi" };
+  assert.equal(
+    renderTransactionLine({ description: "x", amount: 35, currency: "ILS", source: bank }, 0, v2),
+    '0: "x" | 35.00 ILS (in) | bank: Leumi'
+  );
+  assert.equal(
+    renderTransactionLine({ description: "x", amount: -35, currency: "ILS", source: bank }, 0, v2),
+    '0: "x" | -35.00 ILS (out) | bank: Leumi'
+  );
+  // Without direction a card row renders as the baseline does.
+  assert.equal(
+    renderTransactionLine({ description: "x", amount: 35, currency: "ILS", source: card }, 0, BASELINE_RENDER),
+    '0: "x" | ILS 35.00'
+  );
+});

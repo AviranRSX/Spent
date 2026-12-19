@@ -480,3 +480,57 @@ test("eval:sweep --tstar-from evaluates a test-only run at the tune run's t*", a
   assert.notEqual(bad.code, 0);
   assert.match(bad.stderr, /Run not found/);
 });
+
+test("report gives KPIs per source and a sampling-weighted card line", () => {
+  // Bank: 4 rows right at confidence 7, two of them written before source and
+  // weight existed (read as bank, weight 1). Card: one right (weight 1), one
+  // wrong at confidence 7 (weight 3), one wrong at confidence 2 (weight 4).
+  const bank = [
+    ...rowsFor("V0", "tune", [[2, true, 7]], 1, { source: "bank", weight: 1 }),
+    ...rowsFor("V0", "tune", [[2, true, 7]], 3),
+  ];
+  const card = [
+    row({ rowId: 20, normalizedDescription: "card a", source: "card", weight: 1, provider: "max_bill" }),
+    row({
+      rowId: 21,
+      normalizedDescription: "card b",
+      source: "card",
+      weight: 3,
+      provider: "max_bill",
+      predicted: "Restaurants",
+      correct: false,
+    }),
+    row({
+      rowId: 22,
+      normalizedDescription: "card c",
+      source: "card",
+      weight: 4,
+      provider: "max_bill",
+      predicted: "Restaurants",
+      correct: false,
+      confidence: 2,
+    }),
+  ];
+  const c = compareVariants([...bank, ...card], "V0");
+  const h = c.variants.V0.halves.tune;
+  assert.deepEqual(Object.keys(h.bySource).sort(), ["bank", "card"]);
+  assert.equal(h.bySource.bank.atT4.rows, 4);
+  assert.equal(h.bySource.card.atT4.rows, 3);
+  near(h.bySource.bank.atT4.unweighted.accuracy, 1);
+  near(h.bySource.card.atT4.unweighted.accuracy, 1 / 3);
+  near(h.bySource.card.atT4.unweighted.silentErrorRate, 1 / 3);
+  assert.equal(h.splits.source.card.rows, 3);
+  // Sampling-weighted over card rows only: weights 1, 3, 4.
+  assert.equal(h.cardMix.atT4.rows, 3);
+  near(h.cardMix.atT4.accuracy, 1 / 8);
+  near(h.cardMix.atT4.silentErrorRate, 3 / 8);
+  const md = renderComparison(c);
+  assert.match(md, /card mix \(sampling-weighted\)/);
+  assert.match(md, /## KPIs by source/);
+  assert.match(md, /source: card/);
+
+  // Bank-only rows have no card line.
+  const bankOnly = compareVariants(bank, "V0").variants.V0.halves.tune;
+  assert.equal(bankOnly.cardMix, null);
+  assert.deepEqual(Object.keys(bankOnly.bySource), ["bank"]);
+});

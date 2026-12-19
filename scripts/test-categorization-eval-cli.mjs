@@ -947,3 +947,41 @@ test("removeTempCopy retries, reports a leftover loudly and never throws", async
   assert.equal(removeTempCopy(dir), true, "a second call is a no-op");
 });
 
+
+test("gold v2 uses split-v2.json and leaves split.json untouched", async () => {
+  mode = "ok";
+  const out = tempDir("spent-eval-cli-out-");
+  mkdirSync(path.join(out, "card-gold"), { recursive: true });
+  writeFileSync(
+    path.join(out, "card-gold", "sample.json"),
+    JSON.stringify({ rows: Object.fromEntries(cardIds.slice(0, 4).map((id, i) => [id, { weight: 2 + i, stratum: "s0" }])) })
+  );
+  const v1 = await runCli(["--variant", "V0", "--runs", "1", "--out", out]);
+  assert.equal(v1.code, 0, v1.stderr);
+  const splitV1 = readFileSync(path.join(out, "split.json"), "utf8");
+  assert.ok(!existsSync(path.join(out, "split-v2.json")));
+
+  const v2 = await runCli(["--gold", "v2", "--variant", "V2", "--runs", "1", "--out", out]);
+  assert.equal(v2.code, 0, v2.stderr);
+  assertSourceUntouchedAndCopyGone(v2);
+  assert.equal(readFileSync(path.join(out, "split.json"), "utf8"), splitV1);
+  const splitV2 = readFileSync(path.join(out, "split-v2.json"), "utf8");
+  const assigned = Object.keys(JSON.parse(splitV2).rows).map(Number);
+  assert.equal(assigned.length, GOLD_COUNT + 4);
+  for (const id of cardIds.slice(0, 4)) assert.ok(assigned.includes(id), `card row ${id} is in the v2 split`);
+
+  const v2Dir = path.join(out, "runs", runDirs(out).find((d) => d.includes("V2")) ?? runDirs(out).at(-1));
+  const rows = readFileSync(path.join(v2Dir, "rows.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const cardRows = rows.filter((r) => cardIds.includes(r.rowId));
+  assert.ok(cardRows.length > 0);
+  assert.ok(cardRows.every((r) => r.source === "card" && r.weight >= 2));
+  assert.ok(rows.filter((r) => !cardIds.includes(r.rowId)).every((r) => r.source === "bank" && r.weight === 1));
+  const prompts = readFileSync(path.join(v2Dir, "prompts.jsonl"), "utf8");
+  assert.match(prompts, /Synthetic Card Shop \d\\" \| \d+\.00 ILS \(purchase\) \| card: /);
+
+  // A second v2 run reuses the v2 split.
+  const again = await runCli(["--gold", "v2", "--variant", "V0", "--runs", "1", "--out", out]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(readFileSync(path.join(out, "split-v2.json"), "utf8"), splitV2);
+  assert.equal(readFileSync(path.join(out, "split.json"), "utf8"), splitV1);
+});

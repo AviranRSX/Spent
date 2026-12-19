@@ -16,6 +16,13 @@ export interface RowResult {
    * Absent in rows written before it was recorded; read it as `goldScored ?? gold`.
    */
   goldScored?: string;
+  /** Bank or card, from the gold row. Absent in older rows; read it as `source ?? "bank"`. */
+  source?: "bank" | "card";
+  /**
+   * Sampling weight (1 / inclusion probability) from the gold row: 1 for bank
+   * rows. Absent in older rows; read it as `weight ?? 1`.
+   */
+  weight?: number;
   predicted: string | null;
   confidence: number;
   agreement: number | null;

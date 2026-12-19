@@ -27,6 +27,9 @@ const KINDS: Kind[] = ["expense", "income"];
 const INSTITUTIONS: Record<string, string> = {
   hapoalim_bank_account: "Hapoalim",
   leumi_bank_account: "Leumi",
+  max_bill: "Max",
+  isracard_bill: "Isracard",
+  cal_bill: "CAL",
 };
 
 export interface RunVariantOptions {
@@ -55,7 +58,7 @@ function toTransaction(row: GoldRow): TransactionForCategorization {
     memo: row.memo,
     signedAmount: row.chargedAmount,
     date: row.date,
-    source: { kind: "bank", institution: INSTITUTIONS[row.provider] ?? row.provider },
+    source: { kind: row.source === "card" ? "card" : "bank", institution: INSTITUTIONS[row.provider] ?? row.provider },
     details: row.details,
   };
 }
@@ -400,6 +403,8 @@ export async function runVariant(opts: RunVariantOptions): Promise<RowResult[]> 
           group: groupOf(goldScored, goldCounts.get(h) as Map<string, number>),
           gold: row.gold,
           goldScored,
+          source: row.source === "card" ? "card" : "bank",
+          weight: row.weight ?? 1,
           predicted: s.predicted,
           confidence: s.confidence,
           agreement: s.agreement,

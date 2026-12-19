@@ -221,12 +221,17 @@ function loadGold(args, m, workspaceId, excludeIds) {
   };
 }
 
-function loadSplit(args, m, rows) {
-  const file = path.join(args.out, "split.json");
+// v1 keeps split.json, stratified on the stored label as before. v2 (bank plus
+// card) has its own split-v2.json, stratified on the scored label so a trip
+// version falls in its everyday category's stratum instead of forming its own.
+function loadSplit(args, m, rows, tripVersions) {
+  const v2 = args.gold === "v2";
+  const file = path.join(args.out, v2 ? "split-v2.json" : "split.json");
   const existing = args.resplit ? undefined : readJsonIfExists(file);
   let assignments = existing?.rows;
   if (!assignments) {
-    assignments = Object.fromEntries(m.hybridSplit(rows));
+    const splitRows = v2 ? rows.map((r) => ({ ...r, gold: m.scoringLabel(r.gold, tripVersions) })) : rows;
+    assignments = Object.fromEntries(m.hybridSplit(splitRows));
     fs.mkdirSync(args.out, { recursive: true });
     const body = { createdAt: new Date().toISOString(), workspace: args.workspace, until: args.until, rows: assignments };
     fs.writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`);
@@ -296,9 +301,9 @@ async function main() {
   const cardExclusions = args.gold === "v2" ? readExclusionIds(args.cardExcludeFile) : null;
   const gold = loadGold(args, m, workspace.id, [...excludeIds, ...(cardExclusions?.ids ?? [])]);
   const leumi = args.leumiFile ? await attachLeumiInfo(args, m, workspace.id, gold.rows) : null;
-  const half = loadSplit(args, m, gold.rows);
   const tripOverrides = readTripCategoryOverrides(args.tripCategoriesFile);
   const tripVersions = m.loadTripVersions(workspace.id, tripOverrides);
+  const half = loadSplit(args, m, gold.rows, tripVersions);
 
   const run = makeRunDir(path.join(args.out, "runs"), args.variants);
   const file = (name) => path.join(run.dir, name);

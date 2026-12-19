@@ -957,3 +957,157 @@ test("AI prompt omits trip versions", async () => {
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+// Re-mapping when trips change.
+const { remapTripVersions, runTripWrite } = await import("../src/server/trips/remap.ts");
+
+function remapFixture(name) {
+  const fixture = tripPipelineFixture(name);
+  const { db, ws } = fixture;
+  const decided = (id) =>
+    db.prepare("UPDATE transactions SET category_source = 'user', category_decided_at = '2026-08-20T00:00:00.000Z' WHERE id = ?").run(id);
+  const trip = tripsQueries.createTrip(
+    ws.id,
+    { name: "Synthetic later trip", country: null, currency: "GBP", startDate: "2026-10-01", endDate: "2026-10-04" },
+    "suggested"
+  );
+  return { ...fixture, decided, trip };
+}
+
+test("confirming a trip moves its members to trip versions", () => {
+  const { db, ws, restaurants, tripRestaurants, row, decided, trip } = remapFixture("Remap confirm test");
+  const [aiMember, userMember, homeRow] = seedTransactions(db, ws.id, [
+    { date: "2026-10-02", currency: "GBP", chargedAmount: -25, description: "Synthetic Pub", categoryId: restaurants },
+    { date: "2026-10-03", currency: "GBP", chargedAmount: -35, description: "Synthetic Chippy", categoryId: restaurants },
+    { date: "2026-10-03", currency: "ILS", chargedAmount: -45, description: "Synthetic Home Diner", categoryId: restaurants },
+  ]);
+  decided(userMember);
+  db.prepare("UPDATE transactions SET ai_confidence = 3, needs_review = 1 WHERE id = ?").run(aiMember);
+
+  // A suggested trip has no members, so nothing moves yet.
+  assert.deepEqual(remapTripVersions(ws.id), { moved: 0 });
+  assert.equal(row(aiMember).cat, restaurants);
+
+  runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" }));
+  assert.deepEqual(row(aiMember), { cat: tripRestaurants, source: "ai", conf: 3, review: 1, decidedAt: null });
+  assert.deepEqual(row(userMember), {
+    cat: tripRestaurants, source: "user", conf: null, review: 0, decidedAt: "2026-08-20T00:00:00.000Z",
+  });
+  assert.equal(row(homeRow).cat, restaurants);
+  // Idempotent.
+  assert.deepEqual(remapTripVersions(ws.id), { moved: 0 });
+  // No learning: memory and corrections are untouched.
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM merchant_categories WHERE workspace_id = ?").get(ws.id).n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM category_corrections WHERE workspace_id = ?").get(ws.id).n, 0);
+
+  // Moving the dates away takes the rows back to the everyday category.
+  runTripWrite(ws.id, () =>
+    tripsQueries.updateTrip(ws.id, trip.id, { startDate: "2026-11-01", endDate: "2026-11-04" })
+  );
+  assert.equal(row(aiMember).cat, restaurants);
+  assert.equal(row(userMember).cat, restaurants);
+  assert.equal(row(userMember).decidedAt, "2026-08-20T00:00:00.000Z");
+});
+
+test("deleting a trip moves them back", () => {
+  const { db, ws, restaurants, tripRestaurants, row, trip } = remapFixture("Remap delete test");
+  tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" });
+  const [member] = seedTransactions(db, ws.id, [
+    { date: "2026-10-02", currency: "GBP", chargedAmount: -25, description: "Synthetic Pub", categoryId: restaurants },
+  ]);
+  assert.deepEqual(remapTripVersions(ws.id), { moved: 1 });
+  assert.equal(row(member).cat, tripRestaurants);
+
+  // A write that changed nothing skips the re-map: the stray row stays put.
+  const [stray] = seedTransactions(db, ws.id, [
+    { date: "2026-09-15", currency: "ILS", chargedAmount: -18, description: "Synthetic Stray", categoryId: tripRestaurants },
+  ]);
+  assert.equal(runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, 9_999_999), { changed: (ok) => ok }), false);
+  assert.equal(row(stray).cat, tripRestaurants);
+
+  assert.equal(runTripWrite(ws.id, () => tripsQueries.deleteTrip(ws.id, trip.id), { changed: (ok) => ok }), true);
+  assert.equal(row(stray).cat, restaurants);
+  assert.deepEqual(row(member), { cat: restaurants, source: "ai", conf: null, review: 0, decidedAt: null });
+});
+
+test("assignment changes re-map only the given rows", () => {
+  const { db, ws, restaurants, tripRestaurants, row, trip } = remapFixture("Remap assignment test");
+  tripsQueries.updateTrip(ws.id, trip.id, { status: "confirmed" });
+  const [homeDinner, other] = seedTransactions(db, ws.id, [
+    { date: "2026-09-20", currency: "ILS", chargedAmount: -80, description: "Synthetic Farewell Dinner", categoryId: restaurants },
+    { date: "2026-10-02", currency: "GBP", chargedAmount: -25, description: "Synthetic Pub", categoryId: restaurants },
+  ]);
+  runTripWrite(
+    ws.id,
+    () => tripsQueries.setTripAssignments(ws.id, [homeDinner], trip.id),
+    { transactionIds: [homeDinner], changed: (r) => r.ok }
+  );
+  assert.equal(row(homeDinner).cat, tripRestaurants);
+  // Not in the id list, so left for the next full re-map.
+  assert.equal(row(other).cat, restaurants);
+
+  runTripWrite(ws.id, () => tripsQueries.setTripAssignments(ws.id, [homeDinner], null), { transactionIds: [homeDinner] });
+  assert.equal(row(homeDinner).cat, restaurants);
+  runTripWrite(ws.id, () => tripsQueries.setTripAssignments(ws.id, [homeDinner], trip.id), { transactionIds: [homeDinner] });
+  assert.equal(row(homeDinner).cat, tripRestaurants);
+  runTripWrite(ws.id, () => tripsQueries.clearTripAssignments(ws.id, [homeDinner]), { transactionIds: [homeDinner] });
+  assert.equal(row(homeDinner).cat, restaurants);
+});
+
+test("remap never touches a row whose category has no trip version", () => {
+  const { db, ws, groceries, restaurants, tripRestaurants, row } = remapFixture("Remap scope test");
+  const otherWs = tripPipelineFixture("Remap scope other ws");
+  const [groceryMember, uncategorized] = seedTransactions(db, ws.id, [
+    { date: "2026-08-02", currency: "EUR", chargedAmount: -15, description: "Synthetic Market", categoryId: groceries },
+    { date: "2026-08-02", currency: "EUR", chargedAmount: -16, description: "Synthetic Unknown" },
+  ]);
+  const [otherMember] = seedTransactions(otherWs.db, otherWs.ws.id, [
+    { date: "2026-08-02", currency: "EUR", chargedAmount: -17, description: "Synthetic Cafe", categoryId: otherWs.restaurants },
+  ]);
+  const before = db.prepare("SELECT * FROM transactions WHERE id IN (?, ?)").all(groceryMember, uncategorized);
+  assert.deepEqual(remapTripVersions(ws.id), { moved: 0 });
+  assert.deepEqual(db.prepare("SELECT * FROM transactions WHERE id IN (?, ?)").all(groceryMember, uncategorized), before);
+  // Another workspace's member is not re-mapped by this workspace's call.
+  assert.equal(otherWs.row(otherMember).cat, otherWs.restaurants);
+
+  // A non-member left in the trip version goes back to its everyday category;
+  // a row of an unrelated workspace id in the list is ignored.
+  const [stray] = seedTransactions(db, ws.id, [
+    { date: "2026-09-15", currency: "ILS", chargedAmount: -18, description: "Synthetic Stray", categoryId: tripRestaurants },
+  ]);
+  assert.deepEqual(remapTripVersions(ws.id, [stray, otherMember]), { moved: 1 });
+  assert.equal(row(stray).cat, restaurants);
+  assert.equal(otherWs.row(otherMember).cat, otherWs.restaurants);
+  assert.deepEqual(remapTripVersions(ws.id, []), { moved: 0 });
+});
+
+test("a failed re-map rolls back the trip write", () => {
+  const { ws, trip } = remapFixture("Remap atomic test");
+  // An id SQLite cannot bind makes the re-map itself throw.
+  assert.throws(() =>
+    runTripWrite(ws.id, () => tripsQueries.updateTrip(ws.id, trip.id, { name: "Renamed" }), {
+      transactionIds: [{}],
+    })
+  );
+  assert.equal(tripsQueries.getTrip(ws.id, trip.id).name, "Synthetic later trip");
+});
+
+test("a trip version counts as a travel category for the needs-a-trip queue", () => {
+  const { db, ws, add, trips } = tripVersionFixture("Trip versions queue test");
+  const tripDining = add("Trip Synthetic Dining", trips.id);
+  const lookalike = add("Synthetic Flights Elsewhere");
+  const ferries = add("Synthetic Ferries", trips.id);
+  tripsQueries.createTrip(ws.id, {
+    name: "Synthetic queue trip", country: null, currency: "JPY", startDate: "2026-08-01", endDate: "2026-08-10",
+  });
+  const [versionRow, ferryRow, lookalikeRow] = seedTransactions(db, ws.id, [
+    { date: "2026-06-20", currency: "ILS", chargedAmount: -90, description: "Synthetic Prepaid Dinner", categoryId: tripDining },
+    { date: "2026-06-21", currency: "ILS", chargedAmount: -91, description: "Synthetic Ferry", categoryId: ferries },
+    { date: "2026-06-22", currency: "ILS", chargedAmount: -92, description: "Synthetic Other", categoryId: lookalike },
+  ]);
+  const queued = tripsQueries.getNeedsTripQueue(ws.id).map((item) => item.transaction.id).sort((a, b) => a - b);
+  assert.deepEqual(queued, [versionRow, ferryRow].sort((a, b) => a - b));
+  assert.ok(!queued.includes(lookalikeRow));
+  const rows = tripsQueries.loadTripTransactions(ws.id, [versionRow, lookalikeRow]);
+  assert.deepEqual(rows.map((r) => r.isTravelCategory), [true, false]);
+});

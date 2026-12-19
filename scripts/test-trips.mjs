@@ -111,6 +111,7 @@ function txn(overrides) {
     kind: "expense",
     description: "Demo merchant",
     categoryName: null,
+    isTravelCategory: false,
     ...overrides,
   };
 }
@@ -182,8 +183,8 @@ test("rule 3: same-currency prepayments up to 180 days before join the trip, nev
 
 test("rule 4: travel categories without a trip go to the queue with ranked suggestions", () => {
   const usdTrip = { id: 30, currency: "USD", startDate: "2026-07-15", endDate: "2026-07-20", status: "confirmed" };
-  const flight = txn({ date: "2026-06-20", originalCurrency: "$", description: "Demo Airways", categoryName: "Flights" });
-  const insurance = txn({ date: "2026-06-21", originalCurrency: "ILS", description: "Demo Travel Cover", categoryName: "Travel Insurance" });
+  const flight = txn({ date: "2026-06-20", originalCurrency: "$", description: "Demo Airways", categoryName: "Flights", isTravelCategory: true });
+  const insurance = txn({ date: "2026-06-21", originalCurrency: "ILS", description: "Demo Travel Cover", categoryName: "Travel Insurance", isTravelCategory: true });
 
   const onlyJapan = resolveTripMembership([flight], [jpyTrip], []);
   assert.deepEqual(onlyJapan.get(flight.id), { kind: "queue", cause: "travel-category", suggestedTripIds: [2] });
@@ -193,10 +194,19 @@ test("rule 4: travel categories without a trip go to the queue with ranked sugge
   assert.deepEqual(both.get(insurance.id), { kind: "queue", cause: "travel-category", suggestedTripIds: [30, 2] });
 });
 
+test("rule 4 reads the travel flag, not the category name", () => {
+  // A trip version (any leaf under Trips & Travel) queues; a travel-sounding name elsewhere does not.
+  const tripVersion = txn({ date: "2026-06-20", originalCurrency: "ILS", categoryName: "Trip Synthetic Dining", isTravelCategory: true });
+  const lookalike = txn({ date: "2026-06-20", originalCurrency: "ILS", categoryName: "Flights", isTravelCategory: false });
+  const result = resolveTripMembership([tripVersion, lookalike], [jpyTrip], []);
+  assert.deepEqual(result.get(tripVersion.id), { kind: "queue", cause: "travel-category", suggestedTripIds: [2] });
+  assert.deepEqual(result.get(lookalike.id), { kind: "none", manualNoTrip: false });
+});
+
 test("rule 1: manual assignments win, null means not a trip, non-confirmed targets are ignored", () => {
   const dismissedTrip = { id: 9, currency: "CZK", startDate: "2026-04-01", endDate: "2026-04-20", status: "dismissed" };
   const localDinner = txn({ date: "2026-04-12", originalCurrency: "ILS", description: "Demo Bistro" });
-  const flight = txn({ date: "2026-06-20", originalCurrency: "$", categoryName: "Flights" });
+  const flight = txn({ date: "2026-06-20", originalCurrency: "$", categoryName: "Flights", isTravelCategory: true });
   const pointsAtDismissed = txn({ date: "2026-04-11", originalCurrency: "Kč" });
 
   const result = resolveTripMembership(
@@ -554,20 +564,37 @@ test("draft trips take the span, the most common foreign currency and its countr
   );
 });
 
-const { isTravelCategoryName, tripPromptSuggestions } = await import("../src/lib/trips/prompt.ts");
+const { isTravelCategory, tripPromptSuggestions } = await import("../src/lib/trips/prompt.ts");
 
 test("the category prompt opens only for travel categories still waiting for a trip", () => {
   const japanRef = { id: 2, name: "Japan", country: "Japan", currency: "JPY", startDate: "2026-08-01", endDate: "2026-08-10" };
   const queued = { kind: "queue", suggestions: [japanRef] };
-  assert.equal(isTravelCategoryName("Flights"), true);
-  assert.equal(isTravelCategoryName("Restaurants"), false);
-  assert.equal(isTravelCategoryName(null), false);
-  assert.deepEqual(tripPromptSuggestions("Flights", queued), [japanRef]);
-  assert.deepEqual(tripPromptSuggestions("Travel Insurance", { kind: "queue", suggestions: [] }), []);
-  assert.equal(tripPromptSuggestions("Restaurants", queued), null);
-  assert.equal(tripPromptSuggestions("Travel", { kind: "member", tripId: 2, tripName: "Japan", reason: "during" }), null);
-  assert.equal(tripPromptSuggestions("Travel", { kind: "none", manualNoTrip: true }), null);
-  assert.equal(tripPromptSuggestions("Travel", undefined), null);
+  const categories = [
+    { id: 1, name: "Trips & Travel", parentId: null, kind: "expense" },
+    { id: 2, name: "Flights", parentId: 1, kind: "expense" },
+    { id: 3, name: "Trip Synthetic Dining", parentId: 1, kind: "expense" },
+    { id: 4, name: "Food", parentId: null, kind: "expense" },
+    { id: 5, name: "Restaurants", parentId: 4, kind: "expense" },
+    // A travel name outside the group is not a travel category.
+    { id: 6, name: "Hotels", parentId: 4, kind: "expense" },
+    // A nested group named like the travel parent does not count.
+    { id: 7, name: "trips & travel", parentId: 4, kind: "expense" },
+    { id: 8, name: "Synthetic Nested", parentId: 7, kind: "expense" },
+  ];
+  assert.equal(isTravelCategory(2, categories), true);
+  assert.equal(isTravelCategory(3, categories), true);
+  assert.equal(isTravelCategory(1, categories), false);
+  assert.equal(isTravelCategory(5, categories), false);
+  assert.equal(isTravelCategory(6, categories), false);
+  assert.equal(isTravelCategory(8, categories), false);
+  assert.equal(isTravelCategory(null, categories), false);
+  assert.equal(isTravelCategory(99, categories), false);
+  assert.deepEqual(tripPromptSuggestions(true, queued), [japanRef]);
+  assert.deepEqual(tripPromptSuggestions(true, { kind: "queue", suggestions: [] }), []);
+  assert.equal(tripPromptSuggestions(false, queued), null);
+  assert.equal(tripPromptSuggestions(true, { kind: "member", tripId: 2, tripName: "Japan", reason: "during" }), null);
+  assert.equal(tripPromptSuggestions(true, { kind: "none", manualNoTrip: true }), null);
+  assert.equal(tripPromptSuggestions(true, undefined), null);
 });
 
 function flattenKeys(obj, prefix = "") {

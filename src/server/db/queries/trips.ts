@@ -11,6 +11,7 @@ import {
   type MembershipTransaction,
   type MembershipTrip,
   type TripStatus,
+  TRAVEL_PARENT_NAME,
 } from "@/lib/trips/membership";
 import { summarizeTrip, tripPhase } from "@/lib/trips/summary";
 import type {
@@ -184,21 +185,26 @@ export function loadTripTransactions(
     idFilter = ` AND t.id IN (${ids.map(() => "?").join(",")})`;
     params.push(...ids);
   }
-  return getDb()
+  const rows = getDb()
     .prepare(
       `SELECT t.id, substr(t.date, 1, 10) AS date,
               t.original_currency AS originalCurrency, t.kind, t.description,
               t.charged_amount AS chargedAmount, t.original_amount AS originalAmount,
               t.status, t.category_id AS categoryId, t.category_source AS categorySource, t.provider,
               c.name AS categoryName, c.color AS categoryColor,
-              p.name AS parentName, p.color AS parentColor
+              p.name AS parentName, p.color AS parentColor,
+              (c.kind = 'expense' AND p.parent_id IS NULL AND p.kind = 'expense'
+               AND lower(p.name) = lower(?)) AS isTravelCategory
        FROM transactions t
        LEFT JOIN categories c ON c.id = t.category_id AND c.workspace_id = t.workspace_id
        LEFT JOIN categories p ON p.id = c.parent_id AND p.workspace_id = t.workspace_id
        WHERE t.workspace_id = ? AND t.kind != 'transfer'${idFilter}
        ORDER BY t.date, t.id`
     )
-    .all(...params) as TripTransactionRow[];
+    .all(TRAVEL_PARENT_NAME, ...params) as Array<
+    Omit<TripTransactionRow, "isTravelCategory"> & { isTravelCategory: number | null }
+  >;
+  return rows.map((row) => ({ ...row, isTravelCategory: row.isTravelCategory === 1 }));
 }
 
 export function listTripAssignments(workspaceId: number): MembershipAssignment[] {

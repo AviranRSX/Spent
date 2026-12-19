@@ -4,13 +4,16 @@ import { isOnlineTransaction } from "./online-merchants";
 
 export const TRIP_DURING_BUFFER_DAYS = 2;
 export const TRIP_PRE_WINDOW_DAYS = 180;
-export const TRAVEL_CATEGORY_NAMES: readonly string[] = [
-  "Activities",
-  "Flights",
-  "Hotels",
-  "Travel",
-  "Travel Insurance",
-];
+/**
+ * The seeded expense group whose leaves are travel categories (Flights,
+ * Hotels, trip versions and any leaf the user adds there). Categories have no
+ * stable key, so the group is found by name, like migrations 025 to 027 do.
+ */
+export const TRAVEL_PARENT_NAME = "Trips & Travel";
+
+export function isTravelParentName(name: string): boolean {
+  return name.toLowerCase() === TRAVEL_PARENT_NAME.toLowerCase();
+}
 
 export type TripStatus = "suggested" | "confirmed" | "dismissed";
 export type MembershipReason = "manual" | "during" | "pre";
@@ -30,6 +33,8 @@ export interface MembershipTransaction {
   kind: "expense" | "income" | "transfer";
   description: string;
   categoryName: string | null;
+  /** The row's category is a leaf under the top-level Trips & Travel group. */
+  isTravelCategory: boolean;
 }
 
 export interface MembershipAssignment {
@@ -148,10 +153,7 @@ function resolveOne(
     }
   }
 
-  if (
-    transaction.categoryName &&
-    TRAVEL_CATEGORY_NAMES.includes(transaction.categoryName)
-  ) {
+  if (transaction.isTravelCategory) {
     return {
       kind: "queue",
       cause: "travel-category",

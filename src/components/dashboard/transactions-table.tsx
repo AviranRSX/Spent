@@ -61,7 +61,7 @@ import { CreateRuleDialog } from "@/components/transactions/create-rule-dialog";
 import { pickerCategories } from "@/lib/category-kind";
 import { TripCategoryPrompt } from "@/components/trips/trip-category-prompt";
 import { TRIP_KEYS, useInvalidateTrips } from "@/components/trips/use-trip-actions";
-import { isTravelCategoryName, tripPromptSuggestions } from "@/lib/trips/prompt";
+import { isTravelCategory, tripPromptSuggestions } from "@/lib/trips/prompt";
 import type { TripRef } from "@/lib/trips/types";
 import { translateCategoryName, translateProviderName } from "@/lib/i18n-data";
 import {
@@ -212,10 +212,11 @@ export function TransactionsTable({
       // A category change can move a row into or out of the needs-a-trip queue.
       invalidateTrips();
       // The trip prompt assigns trips, which the phone leaves to the PC.
-      if (!IS_MOBILE && isTravelCategoryName(category.name)) {
+      const isTravel = isTravelCategory(category.id, expenseCategoriesQuery.data ?? []);
+      if (!IS_MOBILE && isTravel) {
         try {
           const info = await getTripMemberships([txn.id]);
-          const suggestions = tripPromptSuggestions(category.name, info[txn.id]);
+          const suggestions = tripPromptSuggestions(isTravel, info[txn.id]);
           if (suggestions) {
             setTripPrompt({ transaction: txn, categoryName: category.name, suggestions });
           }

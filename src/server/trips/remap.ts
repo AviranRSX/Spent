@@ -4,6 +4,7 @@ import type Database from "better-sqlite3";
 import { getDb } from "../db/index";
 import { tripVersionMembers } from "../db/queries/trips";
 import { queryTripVersionIndex } from "../lib/trip-version-index";
+import { rowsBarredFromTripVersions } from "../lib/trip-version-mapping";
 import {
   everydayCategoryId,
   mappedCategoryId,
@@ -89,9 +90,23 @@ function applyMapping(
     `UPDATE transactions SET category_id = ?
      WHERE workspace_id = ? AND id = ? AND category_id = ?`
   );
+  // As the pipeline: a row whose natural kind is not expense never takes a trip version.
+  const barred = rowsBarredFromTripVersions(
+    db,
+    workspaceId,
+    state.candidates
+      .filter(
+        (row) =>
+          (!only || only.has(row.id)) &&
+          state.members.has(row.id) &&
+          state.index.everydayToVersion.has(row.categoryId)
+      )
+      .map((row) => row.id)
+  );
   let moved = 0;
   for (const row of state.candidates) {
     if (only && !only.has(row.id)) continue;
+    if (barred.has(row.id)) continue;
     const target = mappedCategoryId(row.categoryId, state.members.has(row.id), state.index);
     if (target === row.categoryId) continue;
     moved += update.run(target, workspaceId, row.id, row.categoryId).changes;

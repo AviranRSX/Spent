@@ -941,6 +941,8 @@ test("AI prompt omits trip versions", async () => {
 
 // Re-mapping when trips change.
 const { remapTripVersions, runTripWrite } = await import("../src/server/trips/remap.ts");
+const tripVersionMapping = await import("../src/server/lib/trip-version-mapping.ts");
+const { loadTripVersionIndex } = await import("../src/server/lib/trip-version-index.ts");
 
 function remapFixture(name) {
   const fixture = tripPipelineFixture(name);
@@ -954,6 +956,56 @@ function remapFixture(name) {
   );
   return { ...fixture, decided, trip };
 }
+
+test("a row flipped into a signed everyday category never moves to its trip version", () => {
+  const { db, ws, restaurants, tripRestaurants, row } = remapFixture("Trip version kind guard test");
+  const { mapToTripVersions } = tripVersionMapping;
+  db.prepare("UPDATE categories SET signed = 1 WHERE id = ?").run(restaurants);
+  // A bank credit (natural kind income) in the trip's currency and dates,
+  // flipped into the signed expense category Restaurants.
+  const syncRunId = db
+    .prepare(
+      `INSERT INTO sync_runs (workspace_id, provider, started_at, status, scrape_from_date)
+       VALUES (?, 'hapoalim_bank_account', '2026-01-01', 'completed', '2026-01-01')`
+    )
+    .run(ws.id).lastInsertRowid;
+  const flipped = Number(
+    db
+      .prepare(
+        `INSERT INTO transactions
+           (workspace_id, account_number, date, processed_date, original_amount,
+            original_currency, charged_amount, description, type, status,
+            provider, sync_run_id, dedup_hash, kind, category_id, category_source)
+         VALUES (?, '000-000000/00', '2026-08-02', '2026-08-02', 70, 'EUR', 70, 'Synthetic Shared Dinner',
+                 'normal', 'completed', 'hapoalim_bank_account', ?, 'trips-kind-guard', 'expense', ?, 'user')`
+      )
+      .run(ws.id, syncRunId, restaurants).lastInsertRowid
+  );
+  const [cardMember] = seedTransactions(db, ws.id, [
+    { date: "2026-08-02", currency: "EUR", chargedAmount: -70, description: "Synthetic Trattoria", categoryId: restaurants },
+  ]);
+  // Both are trip members: only the kind keeps the credit out of the version.
+  const members = tripsQueries.tripVersionMemberIds(ws.id, [
+    { id: flipped, categoryName: "Restaurants" },
+    { id: cardMember, categoryName: "Restaurants" },
+  ]);
+  assert.deepEqual([...members].sort((a, b) => a - b), [flipped, cardMember].sort((a, b) => a - b));
+
+  const index = loadTripVersionIndex(ws.id);
+  const mapped = mapToTripVersions(ws.id, [
+    { id: flipped, categoryId: restaurants },
+    { id: cardMember, categoryId: restaurants },
+  ], index);
+  assert.deepEqual(mapped, [
+    { id: flipped, categoryId: restaurants },
+    { id: cardMember, categoryId: tripRestaurants },
+  ]);
+
+  // The trip write re-map follows the same rule.
+  assert.deepEqual(remapTripVersions(ws.id, [flipped, cardMember]), { moved: 1 });
+  assert.equal(row(flipped).cat, restaurants);
+  assert.equal(row(cardMember).cat, tripRestaurants);
+});
 
 test("confirming a trip moves its members to trip versions", () => {
   const { db, ws, restaurants, tripRestaurants, row, decided, trip } = remapFixture("Remap confirm test");

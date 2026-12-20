@@ -1027,3 +1027,81 @@ test("gold v2 uses split-v2.json and leaves split.json untouched", async () => {
   assert.equal(readFileSync(path.join(out, "split-v2.json"), "utf8"), splitV2);
   assert.equal(readFileSync(path.join(out, "split.json"), "utf8"), splitV1);
 });
+
+// ---------- eval:replay ----------
+
+const REPLAY_CLI = path.join(repoRoot, "scripts", "eval-replay.mjs");
+
+function runReplayCli(args, { copyParent = tempDir("spent-eval-cli-copy-") } = {}) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      ["--conditions", "react-server", "--experimental-transform-types", REPLAY_CLI, "--db", SOURCE_DB, "--tmp-dir", copyParent, ...args],
+      { cwd: repoRoot, env: { ...process.env, SPENT_DATA_DIR: srcDir }, timeout: 120_000 },
+      (error, stdout, stderr) => resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr, copyParent })
+    );
+  });
+}
+
+test("eval:replay writes rows, report and a read-only view, and leaves the source untouched", async () => {
+  mode = "ok";
+  const out = tempDir("spent-eval-cli-out-");
+  const result = await runReplayCli(["--gold", "v1", "--variant", "V0", "--policy", "global:4", "--out", out]);
+  assert.equal(result.code, 0, result.stderr);
+  assertSourceUntouchedAndCopyGone(result);
+  // The console carries counts and KPIs, never descriptions.
+  assert.doesNotMatch(result.stdout + result.stderr, /Synthetic/);
+
+  const [runId] = readdirSync(path.join(out, "replays"));
+  const dir = path.join(out, "replays", runId);
+  assert.deepEqual(readdirSync(dir).sort(), ["report.json", "report.md", "rows.jsonl", "view.html"]);
+  const rows = readFileSync(path.join(dir, "rows.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.ok(rows.length > GOLD_COUNT, "non-gold rows are replayed too");
+  assert.equal(rows.filter((r) => r.gold).length, GOLD_COUNT);
+  assert.ok(rows.every((r) => r.repeat === 1 && /^\d{4}-\d{2} /.test(r.batch)));
+  assert.ok(rows.some((r) => r.route === "ai"));
+
+  const report = readJson(path.join(dir, "report.json"));
+  assert.equal(report.meta.policy, "global t=4");
+  assert.equal(report.meta.goldRows, GOLD_COUNT);
+  const all = report.repeats[0].scopes.all;
+  assert.ok(Number.isFinite(all.balanced.cost));
+  assert.deepEqual(Object.keys(all.costByLambda), ["3", "10", "30"]);
+  const md = readFileSync(path.join(dir, "report.md"), "utf8");
+  for (const heading of ["## KPIs", "## Deciding step", "## Reviews per month", "## Silent errors and review writes", "## Notes"]) {
+    assert.ok(md.includes(heading), heading);
+  }
+  assert.match(md, /Leumi file details/);
+  const view = readFileSync(path.join(dir, "view.html"), "utf8");
+  assert.match(view, /Synthetic Market A/);
+  assert.match(view, /Content-Security-Policy/);
+});
+
+test("eval:replay refuses an output folder git tracks", async () => {
+  const out = path.join(repoRoot, "scripts", "eval-replay-should-not-exist");
+  const result = await runReplayCli(["--gold", "v1", "--variant", "V0", "--policy", "global:4", "--out", out]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /git-ignored/);
+  assert.equal(existsSync(out), false);
+});
+
+test("eval:replay policies: global:<t> and the per-category policy stored in sweep.json", async () => {
+  const { parsePolicySpec, policyFromSweep } = await import("./eval/cli-support.mjs");
+  assert.deepEqual(parsePolicySpec("global:4"), { kind: "global", t: 4 });
+  assert.deepEqual(parsePolicySpec("per-class:20261220-000000-V0"), { kind: "per-class", runId: "20261220-000000-V0" });
+  for (const bad of [undefined, "global:8", "global:x", "class:1"]) assert.throws(() => parsePolicySpec(bad));
+
+  const sweep = {
+    variants: {
+      "V0@run-a": { variant: "V0@run-a", variantId: "V0", runId: "run-a", perClass: { m: 5, global: 4, byClass: { Groceries: 3 } } },
+      "V1@run-a": { variant: "V1@run-a", variantId: "V1", runId: "run-a", perClass: { m: null, global: 5, byClass: { Groceries: 5 } } },
+      "V1@run-b": { variant: "V1@run-b", variantId: "V1", runId: "run-b", perClass: { m: 2, global: 3, byClass: {} } },
+      "V2@run-a": { variant: "V2@run-a", variantId: "V2", runId: "run-a", perClass: null },
+    },
+  };
+  assert.deepEqual(policyFromSweep(sweep, "V0", "run-a"), { global: 4, byClass: { Groceries: 3 }, m: 5 });
+  // m = Infinity is written as null; the sweep's own run wins.
+  assert.deepEqual(policyFromSweep(sweep, "V1", "run-a"), { global: 5, byClass: { Groceries: 5 }, m: Infinity });
+  assert.throws(() => policyFromSweep(sweep, "V2", "run-a"), /--per-class/);
+  assert.throws(() => policyFromSweep(sweep, "V1", "run-c"), /several/);
+});

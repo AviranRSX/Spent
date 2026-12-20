@@ -14,6 +14,7 @@
     "test:logic": "node --conditions react-server --experimental-transform-types --test scripts/test-transaction-ai-logic.mjs scripts/test-transaction-review-filter.mjs scripts/test-settings-visibility.mjs scripts/test-ollama-model-options.mjs scripts/test-setup-import-and-budget-suggestions.mjs scripts/test-real-estate.mjs scripts/test-real-estate-db.mjs scripts/test-income-transfer-category.mjs scripts/test-home-analytics.mjs scripts/test-home-spending-stats.mjs scripts/test-trips.mjs scripts/test-trips-db.mjs scripts/test-service-windows.mjs scripts/test-reports.mjs",
     "eval:categorization": "node --conditions react-server --experimental-transform-types scripts/eval-categorization.mjs",
     "eval:sweep": "node --conditions react-server --experimental-transform-types scripts/eval-sweep.mjs",
+    "eval:replay": "node --conditions react-server --experimental-transform-types scripts/eval-replay.mjs",
     "eval:exclusions": "node --conditions react-server --experimental-transform-types scripts/eval-card-exclusions.mjs",
     "debug:import-classification": "node --conditions react-server --experimental-transform-types scripts/debug-import-classification.mjs",
     "seed:demo": "node --conditions react-server --experimental-transform-types scripts/seed-demo-workspace.mjs",

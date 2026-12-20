@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -140,6 +141,7 @@ function replay(env, provider, { gold = new Map(), excludeIds = [] } = {}) {
 }
 
 const byId = (rows) => new Map(rows.map((r) => [r.rowId, r]));
+const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} not within ${eps} of ${b}`);
 
 // ---------- tests ----------
 
@@ -310,4 +312,233 @@ test("a provider error leaves rows reviewed", async () => {
   assert.equal(rows.get(b).finalCategory, "Utilities");
   assert.equal(rows.get(b).gold, false);
   assert.equal(rows.get(b).correct, null);
+});
+
+// ---------- review fixes (Task 16) ----------
+
+test("a reviewed answer that differs from gold only by trip mapping is approved", async () => {
+  const env = seedWorkspace();
+  const db = getDb();
+  const trips = Number(
+    db
+      .prepare(
+        `INSERT INTO categories (workspace_id, name, color, kind, description, parent_id)
+         VALUES (?, 'Synthetic trips group', '#000000', 'expense', NULL, NULL)`
+      )
+      .run(env.ws).lastInsertRowid
+  );
+  db.prepare(
+    `INSERT INTO categories (workspace_id, name, color, kind, description, parent_id, trip_version_of)
+     VALUES (?, 'Trip Restaurants', '#000000', 'expense', NULL, ?, ?)`
+  ).run(env.ws, trips, env.cats.Restaurants);
+  const id = insertTxn(env, { date: "2026-02-07", description: "Synthetic bistro", category: "Restaurants" });
+  // Reviewed (confidence 3 <= 4); the gold label is the trip version on a row
+  // that is not a trip member.
+  const provider = fakeProvider({ "Synthetic bistro": ["Restaurants", 3] });
+
+  const rows = byId(await replay(env, provider, { gold: new Map([[id, "Trip Restaurants"]]) }));
+
+  const row = rows.get(id);
+  assert.equal(row.reviewed, true);
+  assert.equal(row.finalCategory, "Restaurants");
+  assert.equal(row.labelApplied, true);
+  assert.equal(row.correct, false);
+  assert.equal(row.correctEveryday, true);
+  assert.equal(row.goldLabel, "Trip Restaurants");
+  assert.equal(row.goldScored, "Restaurants");
+});
+
+test("labelApplied is false when the true label cannot be applied, null when not reviewed", async () => {
+  const env = seedWorkspace();
+  const missing = insertTxn(env, { date: "2026-02-01", description: "Synthetic garage", category: "Utilities" });
+  const crossKind = insertTxn(env, { date: "2026-02-02", description: "Synthetic cinema", category: "Restaurants" });
+  const fixed = insertTxn(env, { date: "2026-02-03", description: "Synthetic grocer", category: "Groceries" });
+  const kept = insertTxn(env, { date: "2026-02-04", description: "Synthetic cafe", category: "Restaurants" });
+  const provider = fakeProvider({
+    "Synthetic garage": ["Groceries", 2],
+    "Synthetic cinema": ["Groceries", 2],
+    "Synthetic grocer": ["Restaurants", 2],
+    "Synthetic cafe": ["Restaurants", 7],
+  });
+  const gold = new Map([
+    [missing, "No such category"],
+    // An expense row cannot move into an unsigned income category.
+    [crossKind, "Salary"],
+    [fixed, "Groceries"],
+    [kept, "Restaurants"],
+  ]);
+
+  const rows = byId(await replay(env, provider, { gold }));
+
+  assert.equal(rows.get(missing).labelApplied, false);
+  assert.equal(rows.get(missing).finalCategory, "Groceries");
+  assert.equal(rows.get(crossKind).labelApplied, false);
+  assert.equal(rows.get(fixed).labelApplied, true);
+  assert.equal(rows.get(fixed).finalCategory, "Groceries");
+  assert.equal(rows.get(kept).reviewed, false);
+  assert.equal(rows.get(kept).labelApplied, null);
+});
+
+test("a copy that fails to open is still removed", async () => {
+  const tmpParent = mkdtempSync(path.join(os.tmpdir(), "spent-replay-test-"));
+  const bogus = path.join(dataDir, "not-a-database.db");
+  writeFileSync(bogus, "this is not an SQLite file, only synthetic bytes ".repeat(200));
+  try {
+    await assert.rejects(
+      runReplay({
+        dbPath: bogus,
+        workspaceId: 1,
+        excludeIds: [],
+        goldLabels: new Map(),
+        variant: VARIANTS.V0,
+        policy: GLOBAL_4,
+        provider: fakeProvider({}),
+        tmpDir: tmpParent,
+      })
+    );
+    assert.deepEqual(readdirSync(tmpParent), []);
+  } finally {
+    rmSync(tmpParent, { recursive: true, force: true });
+  }
+});
+
+// ---------- summary and view ----------
+
+const { summarizeReplay, renderReplayView } = await import("../src/lib/categorization-eval/replay-report.ts");
+const metrics = await import("../src/lib/categorization-eval/metrics.ts");
+
+function replayRow(over = {}) {
+  return {
+    rowId: 1,
+    batch: `2026-02 ${BANK}`,
+    route: "ai",
+    predicted: "Groceries",
+    finalCategory: "Groceries",
+    confidence: 6,
+    reviewed: false,
+    correct: true,
+    correctEveryday: true,
+    matchesTrueLabel: true,
+    predictedCorrect: true,
+    gold: true,
+    goldLabel: "Groceries",
+    goldScored: "Groceries",
+    labelApplied: null,
+    propagated: false,
+    ...over,
+  };
+}
+
+test("summarizeReplay gives route shares that sum to 1", () => {
+  const rows = [
+    replayRow({ rowId: 1, route: "rule" }),
+    replayRow({ rowId: 2, route: "memory" }),
+    replayRow({ rowId: 3, route: "memory", gold: false, correct: null, correctEveryday: null, predictedCorrect: null, goldLabel: null, goldScored: null }),
+    replayRow({ rowId: 4, route: "database", predicted: "Restaurants", finalCategory: "Restaurants", correct: false, correctEveryday: false, matchesTrueLabel: false, predictedCorrect: false, propagated: true }),
+    replayRow({ rowId: 5, route: "ai", batch: `2026-03 ${BANK}`, reviewed: true, confidence: 2, labelApplied: true }),
+    replayRow({ rowId: 6, route: "ai", batch: `2026-03 ${BANK}` }),
+  ];
+  const s = summarizeReplay(rows, rows.map(() => 1), 10);
+
+  const total = s.routes.reduce((a, r) => a + r.share, 0);
+  assert.ok(Math.abs(total - 1) < 1e-12, `shares sum to ${total}`);
+  assert.deepEqual(s.routes.map((r) => r.route), ["rule", "memory", "database", "ai"]);
+  const memory = s.routes.find((r) => r.route === "memory");
+  assert.equal(memory.rows, 2);
+  assert.equal(memory.goldRows, 1);
+  assert.equal(s.routes.find((r) => r.route === "database").accuracy, 0);
+  assert.equal(s.propagated.rows, 1);
+  assert.deepEqual(s.silentErrors, { rows: 1, gold: 1 });
+  assert.deepEqual(
+    s.reviewsByMonth.map((m) => [m.month, m.rows, m.reviewed]),
+    [["2026-02", 4, 0], ["2026-03", 2, 1]]
+  );
+});
+
+test("a replay cost with no history equals the AI-only cost for the same answers", () => {
+  // [gold, predicted (null = no answer), confidence]
+  const answers = [
+    ["Groceries", "Groceries", 7],
+    ["Groceries", "Restaurants", 6],
+    ["Groceries", "Groceries", 3],
+    ["Restaurants", "Restaurants", 5],
+    ["Restaurants", "Groceries", 2],
+    ["Restaurants", null, 1],
+    ["Utilities", "Utilities", 4],
+    ["Utilities", "Groceries", 7],
+  ];
+  const aiOnly = answers.map(([gold, predicted, confidence], i) => ({
+    rowId: i + 1,
+    variant: "V0",
+    repeat: 1,
+    seed: 1,
+    half: "tune",
+    provider: BANK,
+    naturalKind: "expense",
+    categorySource: "user",
+    normalizedDescription: `synthetic ${i}`,
+    group: gold,
+    gold,
+    goldScored: gold,
+    predicted,
+    predictedScored: predicted,
+    confidence,
+    agreement: null,
+    statedConfidence: null,
+    correct: predicted === gold,
+    invalid: predicted === null,
+    error: null,
+    batchIndex: 0,
+    truncated: false,
+    resourceLimited: false,
+    promptTokens: null,
+    durationMs: 0,
+  }));
+  // The same answers in a replay where every row went to the AI and the
+  // global t = 4 decided review; reviewed rows took their gold label.
+  const replayRows = answers.map(([gold, predicted, confidence], i) => {
+    const reviewed = predicted === null || confidence <= 4;
+    const final = reviewed ? gold : predicted;
+    return replayRow({
+      rowId: i + 1,
+      predicted,
+      finalCategory: final,
+      confidence: predicted === null ? null : confidence,
+      reviewed,
+      correct: final === gold,
+      correctEveryday: final === gold,
+      matchesTrueLabel: final === gold,
+      predictedCorrect: predicted === gold,
+      goldLabel: gold,
+      goldScored: gold,
+      labelApplied: reviewed ? true : null,
+    });
+  });
+  const weights = metrics.balancedWeights(aiOnly);
+
+  for (const lambda of [3, 10, 30]) {
+    const v1 = metrics.summarize(aiOnly, { t: 4, lambda, weights });
+    const s = summarizeReplay(replayRows, weights, lambda);
+    near(s.cost, v1.cost);
+    near(s.reviewRate, v1.reviewRate);
+    near(s.silentErrorRate, v1.silentErrorRate);
+  }
+});
+
+test("the read-only view escapes descriptions and loads nothing from the network", () => {
+  const html = renderReplayView({
+    title: "Synthetic replay",
+    rows: [
+      {
+        ...replayRow({ rowId: 1 }),
+        date: "2026-02-01",
+        provider: BANK,
+        description: `<script>alert("x")</script> & 'quote'`,
+      },
+    ],
+  });
+  assert.ok(!html.includes(`<script>alert`));
+  assert.ok(html.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;quote&#39;"));
+  assert.ok(!/\b(src|href)\s*=\s*["']?https?:/i.test(html));
+  assert.match(html, /Content-Security-Policy/);
 });

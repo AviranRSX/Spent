@@ -205,6 +205,8 @@ export function copyDatabaseReadOnly(source, tmpParent) {
 const COPY_PREFIX = "spent-eval-";
 // fs.mkdtempSync appends six characters to the prefix.
 const COPY_NAME = /^spent-eval-[A-Za-z0-9]{6}$/;
+/** The replay engine's own copies (src/server/eval/replay.ts), which also hold owner.pid. */
+export const REPLAY_COPY_NAME = /^spent-replay-[A-Za-z0-9]{6}$/;
 const OWNER_FILE = "owner.pid";
 const STALE_AFTER_MS = 60 * 60 * 1000;
 
@@ -252,7 +254,10 @@ export function removeTempCopy(dir, { rm = fs.rmSync, log = (m) => console.error
  * characters), last modified more than an hour ago, whose owner process is not
  * running. Returns the removed paths.
  */
-export function sweepStaleCopies(parent, { now = Date.now(), maxAgeMs = STALE_AFTER_MS, rm = fs.rmSync } = {}) {
+export function sweepStaleCopies(
+  parent,
+  { now = Date.now(), maxAgeMs = STALE_AFTER_MS, rm = fs.rmSync, pattern = COPY_NAME } = {}
+) {
   let names;
   try {
     names = fs.readdirSync(parent);
@@ -261,7 +266,7 @@ export function sweepStaleCopies(parent, { now = Date.now(), maxAgeMs = STALE_AF
   }
   const removed = [];
   for (const name of names.sort()) {
-    if (!COPY_NAME.test(name)) continue;
+    if (!pattern.test(name)) continue;
     const dir = path.join(parent, name);
     try {
       const stat = fs.lstatSync(dir);
@@ -353,6 +358,109 @@ export function readTripCategoryOverrides(file) {
     overrides.set(id, value);
   }
   return overrides;
+}
+
+// ---------- eval-replay ----------
+
+const REPLAY_DEFAULTS = {
+  gold: "v2",
+  runs: "1",
+  workspace: "Personal",
+  until: "2026-11-29",
+};
+
+/** `global:<t>` (t in 0..7) or `per-class:<sweep run id>`. */
+export function parsePolicySpec(spec) {
+  const match = /^(global|per-class):(.+)$/.exec(spec ?? "");
+  if (!match) throw new UsageError("--policy must be global:<t> or per-class:<sweep-run-id>");
+  if (match[1] === "global") {
+    const t = /^\d$/.test(match[2]) ? Number(match[2]) : NaN;
+    if (!(t >= 0 && t <= 7)) throw new UsageError("--policy global:<t> needs t from 0 to 7");
+    return { kind: "global", t };
+  }
+  return { kind: "per-class", runId: match[2] };
+}
+
+export function parseReplayArgs(argv, env = process.env) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      options: {
+        variant: { type: "string" },
+        policy: { type: "string" },
+        gold: { type: "string" },
+        runs: { type: "string" },
+        k: { type: "string" },
+        workspace: { type: "string" },
+        until: { type: "string" },
+        provider: { type: "string" },
+        model: { type: "string" },
+        "ollama-url": { type: "string" },
+        "exclude-file": { type: "string" },
+        "conventions-file": { type: "string" },
+        out: { type: "string" },
+        db: { type: "string" },
+        "tmp-dir": { type: "string" },
+      },
+      strict: true,
+    });
+  } catch (error) {
+    throw new UsageError(error.message);
+  }
+  const v = { ...REPLAY_DEFAULTS, ...parsed.values };
+  if (!v.variant) throw new UsageError("--variant is required (for example --variant V1+V4)");
+  const policy = parsePolicySpec(v.policy);
+  const { out, db, tmpDir } = resolveDataPaths(v, env);
+  if (v.gold !== "v1" && v.gold !== "v2") throw new UsageError("--gold must be v1 or v2");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v.until)) throw new UsageError("--until must be YYYY-MM-DD");
+  return {
+    variant: v.variant,
+    policy,
+    gold: v.gold,
+    runs: positiveInt("runs", v.runs),
+    k: v.k === undefined ? null : nonNegativeInt("k", v.k),
+    workspace: v.workspace,
+    until: v.until,
+    provider: v.provider ?? null,
+    model: v.model ?? null,
+    ollamaUrl: v["ollama-url"] ?? null,
+    out,
+    excludeFile: path.resolve(v["exclude-file"] ?? path.join(out, "gold-exclusions.json")),
+    cardSampleFile: path.join(out, "card-gold", "sample.json"),
+    cardExcludeFile: path.join(out, "card-gold", "exclusions.json"),
+    tripCategoriesFile: path.join(out, "card-gold", "trip-categories.json"),
+    splitFile: path.join(out, v.gold === "v2" ? "split-v2.json" : "split.json"),
+    conventionsFile: path.resolve(
+      v["conventions-file"] ?? path.join(out, v.gold === "v2" ? "conventions-v2.json" : "conventions.json")
+    ),
+    db,
+    tmpDir,
+  };
+}
+
+/**
+ * The per-category policy `eval:sweep --per-class` fitted for `variantId`, read
+ * from that sweep's sweep.json (`variants[<entry>].perClass`). An entry of the
+ * sweep's own run wins when the variant appears in several runs. JSON writes
+ * m = Infinity as null.
+ */
+export function policyFromSweep(sweep, variantId, runId) {
+  const entries = Object.values(sweep?.variants ?? {}).filter((v) => v?.variantId === variantId && v.perClass);
+  if (entries.length === 0) {
+    throw new UsageError(`Sweep ${runId} has no per-category policy for ${variantId}: run eval:sweep with --per-class`);
+  }
+  const own = entries.filter((v) => v.runId === runId);
+  const pick = own.length === 1 ? own : entries;
+  if (pick.length > 1) {
+    throw new UsageError(`Sweep ${runId} has several per-category policies for ${variantId}: ${pick.map((v) => v.variant).join(", ")}`);
+  }
+  const p = pick[0].perClass;
+  const level = (t) => Number.isInteger(t) && t >= 0 && t <= 7;
+  if (!level(p.global) || Object.values(p.byClass ?? {}).some((t) => !level(t))) {
+    throw new UsageError(`Sweep ${runId}: the per-category policy for ${variantId} has a threshold outside 0..7`);
+  }
+  return { global: p.global, byClass: { ...(p.byClass ?? {}) }, m: p.m === null ? Infinity : p.m };
 }
 
 // ---------- report.md ----------

@@ -23,7 +23,6 @@ import {
   makeRunDir,
   outIsSafe,
   parseCliArgs,
-  readCardSample,
   readExclusionIds,
   readJsonIfExists,
   readTripCategoryOverrides,
@@ -35,6 +34,7 @@ import {
   UsageError,
 } from "./eval/cli-support.mjs";
 import { checkConventions } from "./eval/check-conventions.mjs";
+import { buildProvider, buildVariant, loadGold } from "./eval/cli-models.mjs";
 import { startSampler } from "./eval/resource-sampler.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -59,7 +59,6 @@ registerHooks({
   },
 });
 
-const PROVIDERS = ["hapoalim_bank_account", "leumi_bank_account"];
 const SAMPLER_INTERVAL_MS = 2000;
 const IDLE_SAMPLE_TIMEOUT_MS = 10_000;
 const BASELINE_NOT_FEASIBLE =
@@ -125,56 +124,8 @@ async function loadModules() {
   return { ...gold, ...runner, ...tripVersions, ...variants, ...settings, ...workspaces, ...ollama, ...split, ...leumi, ...metrics, ...guard, ...db };
 }
 
-async function buildProvider(args, m) {
-  const settings = m.getAISettings();
-  const id = args.provider ?? settings.aiProvider;
-  if (!args.provider && id !== "ollama") {
-    throw new UsageError(
-      id === "none"
-        ? "No AI provider is configured. Pass --provider."
-        : `The configured provider is ${id}, a cloud API. Pass --provider ${id} to send rows off this machine.`
-    );
-  }
-  if (id === "ollama") {
-    const url = (args.ollamaUrl ?? settings.ollamaUrl).replace(/\/+$/, "");
-    const model = args.model ?? settings.ollamaModel;
-    return { id, model, url, provider: new m.OllamaProvider(url, model) };
-  }
-  const cloud = {
-    claude: { env: "ANTHROPIC_API_KEY", file: "server/ai/providers/claude.ts", cls: "ClaudeProvider", model: settings.claudeModel },
-    openai: { env: "OPENAI_API_KEY", file: "server/ai/providers/openai.ts", cls: "OpenAIProvider", model: settings.openaiModel },
-  }[id];
-  if (!cloud) throw new UsageError(`Unknown provider: ${id}`);
-  const key = process.env[cloud.env];
-  if (!key) throw new UsageError(`--provider ${id} needs the ${cloud.env} environment variable.`);
-  console.error(`Notice: ${id} is a cloud provider; gold rows are sent off this machine.`);
-  const model = args.model ?? cloud.model;
-  const mod = await import(fromSrc(cloud.file));
-  return { id, model, url: null, provider: new mod[cloud.cls](key, model) };
-}
-
 function buildVariants(args, m) {
-  const out = {};
-  for (const id of args.variants) {
-    let variant;
-    try {
-      variant = m.combineVariants(id.split("+"));
-    } catch (error) {
-      throw new UsageError(error.message);
-    }
-    if (variant.requiresConventions) {
-      const conventions = readJsonIfExists(args.conventionsFile);
-      if (!conventions) {
-        throw new UsageError(
-          args.gold === "v2" ? `V4 with --gold v2 needs ${args.conventionsFile}` : "V4 needs data/eval/conventions.json"
-        );
-      }
-      variant.categoryDescriptionOverrides = conventions;
-    }
-    if (variant.examples && args.k !== null) variant.examples = args.k > 0 ? { k: args.k } : null;
-    out[id] = variant;
-  }
-  return out;
+  return Object.fromEntries(args.variants.map((id) => [id, buildVariant(id, args, m)]));
 }
 
 async function attachLeumiInfo(args, m, workspaceId, rows) {
@@ -209,20 +160,6 @@ async function attachLeumiInfo(args, m, workspaceId, rows) {
     unmatchedStored: match.unmatchedStored.length,
     unmatchedFile: match.unmatchedFile,
     withDetails: match.infoById.size,
-  };
-}
-
-// v1: completed bank rows up to --until. v2 adds the card sample by id, with
-// its sampling weights; both exclusion lists apply to both parts.
-function loadGold(args, m, workspaceId, excludeIds) {
-  const bank = m.loadGoldSet({ workspaceId, until: args.until, providers: PROVIDERS, excludeIds });
-  if (args.gold !== "v2") return bank;
-  const sample = readCardSample(args.cardSampleFile);
-  const card = m.loadGoldSet({ workspaceId, until: args.until, providers: [], excludeIds, ids: sample.ids, meta: sample.meta });
-  const seen = new Set(bank.rows.map((r) => r.id));
-  return {
-    rows: [...bank.rows, ...card.rows.filter((r) => !seen.has(r.id))].sort((a, b) => a.id - b.id),
-    excludedNaturalTransfer: bank.excludedNaturalTransfer + card.excludedNaturalTransfer,
   };
 }
 
@@ -311,7 +248,7 @@ async function main() {
     throw new UsageError(`Unknown workspace "${args.workspace}". Workspaces: ${names}`);
   }
   // --check-conventions never calls a model, so it needs no provider.
-  const ai = args.checkConventions ? null : await buildProvider(args, m);
+  const ai = args.checkConventions ? null : await buildProvider(args, m, fromSrc);
 
   const exclusions = readExclusionIds(args.excludeFile);
   const excludeIds = exclusions.ids;

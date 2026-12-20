@@ -6,6 +6,7 @@ import os from "os";
 import path from "path";
 import { ruleMatches } from "@/lib/categorization-rules";
 import { policyReviews, type ClassPolicy } from "@/lib/categorization-eval/class-thresholds";
+import type { ReplayRoute, ReplayRow } from "@/lib/categorization-eval/replay-report";
 import type { RowResult } from "@/lib/categorization-eval/types";
 import type { PromptVariant } from "../ai/prompt-variants";
 import type { AIProvider } from "../ai/types";
@@ -18,31 +19,7 @@ import { detectKind } from "../lib/transfers";
 import { categorizeWorkspaceTransactions } from "../sync/categorization";
 import { loadTripVersions, scoringLabel } from "./trip-versions";
 
-export type ReplayRoute = "rule" | "memory" | "database" | "ai";
-
-export interface ReplayRow {
-  rowId: number;
-  /** `YYYY-MM provider`: one import batch. */
-  batch: string;
-  route: ReplayRoute;
-  /**
-   * The deciding step's answer before review. AI rows: the AI's everyday
-   * category, null when it gave none (failed batch, skipped or invalid answer).
-   * Other routes: the stored category, trip mapping included.
-   */
-  predicted: string | null;
-  /** The stored category after review; null only when the row has no true label and no answer. */
-  finalCategory: string | null;
-  confidence: number | null;
-  reviewed: boolean;
-  /** Gold rows: the final category equals the gold label exactly (trip mapping included). Null otherwise. */
-  correct: boolean | null;
-  /** Gold rows: equal once trip versions count as their everyday category. Null otherwise. */
-  correctEveryday: boolean | null;
-  gold: boolean;
-  /** A wrong history-vote decision whose winning category held an unreviewed wrong row of an earlier batch. */
-  propagated: boolean;
-}
+export type { ReplayRoute, ReplayRow } from "@/lib/categorization-eval/replay-report";
 
 export interface ReplayOptions {
   /** Source database. Only read: the replay works on its own temp copy. */
@@ -101,6 +78,8 @@ function copySource(source: string, tmpParent: string): { dir: string; file: str
   const dir = fs.mkdtempSync(path.join(parent, "spent-replay-"));
   const file = path.join(dir, "spent.db");
   try {
+    // Lets the CLI's stale sweep tell a running replay's copy from a leftover.
+    fs.writeFileSync(path.join(dir, "owner.pid"), String(process.pid));
     if (fs.existsSync(`${resolved}-shm`)) {
       const src = new Database(resolved, { readonly: true, fileMustExist: true });
       try {
@@ -138,8 +117,10 @@ const monthOf = (date: string) => date.slice(0, 7);
 export async function runReplay(opts: ReplayOptions): Promise<ReplayRow[]> {
   const { dir, file } = copySource(opts.dbPath, opts.tmpDir ?? os.tmpdir());
   const previous = globalThis._db;
-  const db = new Database(file);
+  let db: Database.Database | null = null;
   try {
+    // Opened inside the try so a failed open still removes the copy.
+    db = new Database(file);
     db.pragma("journal_mode = WAL");
     db.pragma("foreign_keys = ON");
     db.pragma("busy_timeout = 5000");
@@ -148,7 +129,7 @@ export async function runReplay(opts: ReplayOptions): Promise<ReplayRow[]> {
     return await replayOnCopy(db, opts);
   } finally {
     globalThis._db = previous;
-    db.close();
+    db?.close();
     try {
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch (error) {
@@ -309,12 +290,15 @@ async function replayOnCopy(db: Database.Database, opts: ReplayOptions): Promise
       const reviewed = isAi ? state.categoryId == null || state.needsReview === 1 : false;
       const label = trueLabel(row);
 
+      // Approve vs correct is decided on everyday terms: an answer that differs
+      // from the label only by trip mapping is right, so it is approved.
+      let labelApplied: boolean | null = null;
       if (reviewed && label) {
-        if (state.categoryId != null && state.categoryName === label.name) {
-          approveCategory(ws, row.id);
+        if (state.categoryId != null && everyday(state.categoryName) === everyday(label.name)) {
+          labelApplied = approveCategory(ws, row.id).ok;
         } else {
           const id = resolveId(label, state.kind);
-          if (id !== null) applyCategoryDecision(ws, row.id, id, { learn: true });
+          labelApplied = id !== null && applyCategoryDecision(ws, row.id, id, { learn: true }).ok;
         }
       }
 
@@ -343,7 +327,12 @@ async function replayOnCopy(db: Database.Database, opts: ReplayOptions): Promise
         reviewed,
         correct: isGold ? final === label?.name : null,
         correctEveryday: isGold ? everyday(final) === everyday(label?.name ?? null) : null,
+        matchesTrueLabel: label === null ? null : !wrongEveryday,
+        predictedCorrect: isGold ? everyday(predicted) === everyday(label?.name ?? null) : null,
         gold: isGold,
+        goldLabel: isGold ? (label?.name ?? null) : null,
+        goldScored: isGold ? everyday(label?.name ?? null) : null,
+        labelApplied,
         propagated,
       });
       batchEntries.push({

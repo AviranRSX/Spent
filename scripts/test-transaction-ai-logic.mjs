@@ -1036,12 +1036,17 @@ test("a prompt variant reaches the prompt builder", async () => {
       )
     );
     if (!variantId) {
-      // Production sends no variant and only the fields it always sent.
-      assert.equal(options.variant, undefined);
-      assert.deepEqual(Object.keys(transactions[0]).sort(), ["amount", "currency", "description", "memo"]);
+      // Production sends the variant the v2 benchmark chose (V1+V4+V8).
+      const { PRODUCTION_PROMPT_VARIANT } = await import("../src/server/ai/prompt-variants.ts");
+      assert.deepEqual(options.variant, {
+        render: PRODUCTION_PROMPT_VARIANT.render,
+        confidenceRubric: PRODUCTION_PROMPT_VARIANT.confidenceRubric,
+      });
+      assert.equal(options.variant.render.dedupeSegments, true);
+      assert.equal(options.variant.render.includeDetails, true);
+      assert.ok(calls[0].categories.length > 0);
     }
   }
-  assert.equal(prompts.get("V0"), prompts.get(null));
   assert.match(prompts.get("V2"), /51\.00 ILS \(purchase\)/);
   assert.match(prompts.get("V2"), /12\.00 ILS \(refund\)/);
   assert.doesNotMatch(prompts.get(null), /\(purchase\)/);
@@ -1058,13 +1063,13 @@ test("a cross-kind variant offers signed leaves of the other kind and flips the 
   getDb().prepare("UPDATE categories SET signed = 1 WHERE id = ?").run(signedIncome.id);
   const [txn] = seed([{ date: "2026-05-01", amount: -61, description: "Synthetic Landlord" }]);
   const calls = [];
-  const provider = fakeProvider(() => ({ categoryName: signedIncome.name, confidence: 6 }), calls);
+  const provider = fakeProvider(() => ({ categoryName: signedIncome.name, confidence: 7 }), calls);
   await categorizeWorkspaceTransactions(ws.id, "Cross-kind variant test", undefined, undefined, {
     aiProvider: provider,
     promptVariant: VARIANTS.V8,
   });
   assert.ok(calls[0].categories.some((c) => c.name === signedIncome.name));
-  assert.deepEqual(row(txn), { cat: signedIncome.id, conf: 6, review: 0 });
+  assert.deepEqual(row(txn), { cat: signedIncome.id, conf: 7, review: 0 });
   const { kind } = getDb().prepare("SELECT kind FROM transactions WHERE id = ?").get(txn);
   assert.equal(kind, "income");
 });

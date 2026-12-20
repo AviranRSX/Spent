@@ -62,7 +62,7 @@ test("transaction category options exclude transfer categories", () => {
 });
 
 test("review filters parse from the URL and map to query flags", () => {
-  assert.equal(reviewFilters.LOW_CONFIDENCE_MAX, 4);
+  assert.equal(reviewFilters.LOW_CONFIDENCE_MAX, 6);
   assert.equal(reviewFilters.parseReviewFilter("pending"), "pending");
   assert.equal(reviewFilters.parseReviewFilter("uncategorized"), "uncategorized");
   assert.equal(reviewFilters.parseReviewFilter("lowConfidence"), "lowConfidence");

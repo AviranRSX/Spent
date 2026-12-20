@@ -80,3 +80,13 @@ export function combineVariants(ids: string[]): PromptVariant {
   }
   return combined;
 }
+
+/**
+ * The prompt production uses: V1 (deduped description segments, details)
+ * plus V8 (signed leaves of the other kind), chosen by the v2 benchmark.
+ * V4's conventions are not stored here: in production they live in the
+ * household's own category descriptions, which the prompt already sends.
+ */
+export const PRODUCTION_PROMPT_VARIANT: PromptVariant = deepFreeze(
+  Object.assign(combineVariants(["V1", "V8"]), { id: "V1+V4+V8" })
+);

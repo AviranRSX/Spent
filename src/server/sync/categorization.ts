@@ -32,7 +32,7 @@ import {
 } from "@/server/lib/trip-version-mapping";
 import { promptSource } from "@/server/ai/prompt-render";
 import { aiChoiceCategories, categoryPromptInput } from "@/server/ai/variant-categories";
-import type { PromptVariant } from "@/server/ai/prompt-variants";
+import { PRODUCTION_PROMPT_VARIANT, type PromptVariant } from "@/server/ai/prompt-variants";
 import type {
   AIProvider,
   CategorizationOptions,
@@ -139,8 +139,8 @@ function toDiagnosticHistory(
 
 /**
  * Benchmark-only switches, used by the full-pipeline replay. Production calls
- * pass none and keep today's behaviour: the configured provider, the
- * production prompt, and review at `LOW_CONFIDENCE_MAX`.
+ * pass none and get the configured provider, `PRODUCTION_PROMPT_VARIANT`, and
+ * review at `LOW_CONFIDENCE_MAX`.
  */
 export interface CategorizationRunOptions {
   /** Used as is, instead of `createAIProvider()`; Ollama is not started for it. */
@@ -184,8 +184,9 @@ export async function categorizeWorkspaceTransactions(
   diagnosticSink?: CategorizationDiagnosticSink,
   options: CategorizationRunOptions = {}
 ): Promise<{ categorized: number; aiWarning: string | null }> {
-  const { promptVariant, reviewPolicy } = options;
-  if (promptVariant?.examples || promptVariant?.samples) {
+  const { reviewPolicy } = options;
+  const promptVariant = options.promptVariant ?? PRODUCTION_PROMPT_VARIANT;
+  if (promptVariant.examples || promptVariant.samples) {
     throw new Error(
       `Prompt variant ${promptVariant.id} needs examples or samples, which the pipeline does not support`
     );
@@ -270,11 +271,12 @@ export async function categorizeWorkspaceTransactions(
     );
     const categoryInput = categoryPromptInput(
       aiCategories,
-      promptVariant?.categoryDescriptionOverrides
+      promptVariant.categoryDescriptionOverrides
     );
-    const variantOptions: CategorizationOptions["variant"] = promptVariant
-      ? { render: promptVariant.render, confidenceRubric: promptVariant.confidenceRubric }
-      : undefined;
+    const variantOptions: CategorizationOptions["variant"] = {
+      render: promptVariant.render,
+      confidenceRubric: promptVariant.confidenceRubric,
+    };
     const pastCorrections = everydayCorrections(
       getRecentCorrections(workspaceId, kind),
       tripIndex,
@@ -499,15 +501,13 @@ export async function categorizeWorkspaceTransactions(
             };
             // The structured fields a variant may render. Bank details are
             // not stored in the database, so they stay empty here.
-            return promptVariant
-              ? {
-                  ...base,
-                  signedAmount: txn.chargedAmount,
-                  date: txn.date,
-                  source: promptSource(txn.provider),
-                  details: null,
-                }
-              : base;
+            return {
+              ...base,
+              signedAmount: txn.chargedAmount,
+              date: txn.date,
+              source: promptSource(txn.provider),
+              details: null,
+            };
           }),
           categoryInput,
           {
@@ -516,7 +516,7 @@ export async function categorizeWorkspaceTransactions(
             onPrompt(observation) {
               observedPrompt = observation;
             },
-            ...(variantOptions ? { variant: variantOptions } : {}),
+            variant: variantOptions,
           }
         );
 

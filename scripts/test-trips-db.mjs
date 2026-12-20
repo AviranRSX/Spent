@@ -896,7 +896,7 @@ test("AI prompt omits trip versions", async () => {
     req.on("end", () => {
       res.setHeader("Content-Type", "application/json");
       if (req.url === "/api/tags") return res.end(JSON.stringify({ models: [] }));
-      const mappings = Array.from({ length: 10 }, (_, index) => ({ index, categoryName: "Restaurants", confidence: 6 }));
+      const mappings = Array.from({ length: 10 }, (_, index) => ({ index, categoryName: "Restaurants", confidence: 7 }));
       res.end(JSON.stringify({ message: { content: JSON.stringify(mappings) } }));
     });
   });
@@ -920,7 +920,7 @@ test("AI prompt omits trip versions", async () => {
     assert.ok(expensePrompt.userPrompt.includes("Restaurants"));
     assert.ok(!expensePrompt.userPrompt.includes("Trip Restaurants"));
     assert.match(expensePrompt.userPrompt, /Synthetic Grill House" → wrong: Groceries, correct: Restaurants/);
-    assert.deepEqual(row(member), { cat: tripRestaurants, source: "ai", conf: 6, review: 0, decidedAt: null });
+    assert.deepEqual(row(member), { cat: tripRestaurants, source: "ai", conf: 7, review: 0, decidedAt: null });
     assert.equal(row(home).cat, restaurants);
 
     // Clearing the link makes the leaf ordinary: shown to the AI again, never remapped.

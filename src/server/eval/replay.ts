@@ -406,6 +406,17 @@ async function replayOnCopy(db: Database.Database, opts: ReplayOptions): Promise
     }
     history.push(...batchEntries);
 
+    // A row still uncategorized here (no AI answer and no true label that
+    // could be applied) is recorded as it is. Left in the copy, it would go
+    // to the AI again with every later batch and be decided with history
+    // from its future, so it leaves the stream.
+    const dropUncategorized = db.prepare(
+      "DELETE FROM transactions WHERE workspace_id = ? AND id = ? AND category_id IS NULL AND kind IN ('expense', 'income')"
+    );
+    db.transaction(() => {
+      for (const row of batch) dropUncategorized.run(ws, row.id);
+    })();
+
     // Rules the maintainer would have created while reviewing this batch.
     for (let i = pendingRules.length - 1; i >= 0; i--) {
       const rule = pendingRules[i];

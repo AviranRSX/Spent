@@ -110,7 +110,7 @@ function insertTxn(env, row) {
         BANK,
         env.syncRun,
         `replay-hash-${hashCounter}`,
-        env.cats[row.category]
+        row.category === null ? null : env.cats[row.category]
       ).lastInsertRowid
   );
 }
@@ -403,6 +403,36 @@ test("a copy that fails to open is still removed", async () => {
   } finally {
     rmSync(tmpParent, { recursive: true, force: true });
   }
+});
+
+test("a row left uncategorized is not sent to the AI again in later batches", async () => {
+  const env = seedWorkspace();
+  // Not gold and never filed in the source: a review has no label to apply.
+  const unlabeled = insertTxn(env, { date: "2026-02-01", description: "Synthetic mystery", category: null });
+  // Gold, but the label cannot be applied (no such category).
+  const unapplied = insertTxn(env, { date: "2026-02-02", description: "Synthetic oddity", category: "Groceries" });
+  const later = insertTxn(env, { date: "2026-03-01", description: "Synthetic grocer", category: "Groceries" });
+  const provider = fakeProvider({
+    "Synthetic mystery": ["No such category", 6],
+    "Synthetic oddity": ["No such category", 6],
+    "Synthetic grocer": ["Groceries", 6],
+  });
+
+  const rows = byId(await replay(env, provider, { gold: new Map([[unapplied, "No such category"]]) }));
+
+  assert.deepEqual(provider.calls, [["Synthetic mystery", "Synthetic oddity"], ["Synthetic grocer"]]);
+  // Their recorded state is kept: no answer, reviewed, nothing applied.
+  for (const id of [unlabeled, unapplied]) {
+    const row = rows.get(id);
+    assert.equal(row.batch, `2026-02 ${BANK}`);
+    assert.equal(row.predicted, null);
+    assert.equal(row.finalCategory, null);
+    assert.equal(row.reviewed, true);
+  }
+  assert.equal(rows.get(unlabeled).labelApplied, null);
+  assert.equal(rows.get(unapplied).labelApplied, false);
+  assert.equal(rows.get(later).route, "ai");
+  assert.equal(rows.size, 3);
 });
 
 test("an abort mid-replay closes both connections and removes both copies", async () => {

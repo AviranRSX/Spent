@@ -191,13 +191,18 @@ export function loadTripTransactions(
               t.original_currency AS originalCurrency, t.kind, t.description,
               t.charged_amount AS chargedAmount, t.original_amount AS originalAmount,
               t.status, t.category_id AS categoryId, t.category_source AS categorySource, t.provider,
-              c.name AS categoryName, c.color AS categoryColor,
-              p.name AS parentName, p.color AS parentColor,
+              c.name AS categoryName, COALESCE(e.color, c.color) AS categoryColor,
+              p.name AS parentName,
+              -- A trip version is colored like its everyday category (and
+              -- that category's group), not like the travel group it sits in.
+              CASE WHEN e.id IS NOT NULL THEN ep.color ELSE p.color END AS parentColor,
               (c.kind = 'expense' AND p.parent_id IS NULL AND p.kind = 'expense'
                AND lower(p.name) = lower(?)) AS isTravelCategory
        FROM transactions t
        LEFT JOIN categories c ON c.id = t.category_id AND c.workspace_id = t.workspace_id
        LEFT JOIN categories p ON p.id = c.parent_id AND p.workspace_id = t.workspace_id
+       LEFT JOIN categories e ON e.id = c.trip_version_of AND e.workspace_id = t.workspace_id
+       LEFT JOIN categories ep ON ep.id = e.parent_id AND ep.workspace_id = t.workspace_id
        WHERE t.workspace_id = ? AND t.kind != 'transfer'${idFilter}
        ORDER BY t.date, t.id`
     )

@@ -686,6 +686,16 @@ test("migration links Trip X to X by name", () => {
       db.prepare("SELECT COUNT(*) AS n FROM categories WHERE trip_version_of IS NOT NULL").get().n,
       2
     );
+
+    // 031 gives every linked trip version its everyday category's color.
+    db.prepare("UPDATE categories SET color = '#abcdef' WHERE id = ?").run(idOf(1, "Restaurants"));
+    db.prepare("UPDATE categories SET color = '#fedcba' WHERE id = ?").run(bakeries);
+    run("031_trip_version_colors.sql");
+    const colorOf = (id) => db.prepare("SELECT color FROM categories WHERE id = ?").get(id).color;
+    assert.equal(colorOf(tripRestaurants), "#abcdef");
+    assert.equal(colorOf(tripBakeries), "#fedcba");
+    assert.equal(colorOf(tripNothing), "#123456");
+    assert.equal(colorOf(tripRestaurants2), "#123456");
   } finally {
     db.close();
     rmSync(edgeDir, { recursive: true, force: true });
@@ -722,6 +732,10 @@ test("setTripVersionOf refuses a second trip version for the same everyday categ
 
   assert.deepEqual(setTripVersionOf(ws.id, tripRestaurants, restaurants.id), { ok: true });
   assert.equal(getCategoryById(ws.id, tripRestaurants).tripVersionOf, restaurants.id);
+  // Linking copies the everyday color; the everyday category keeps its own.
+  assert.equal(getCategoryById(ws.id, tripRestaurants).color, restaurants.color);
+  assert.notEqual(restaurants.color, "#123456");
+  assert.equal(getCategoryById(ws.id, restaurants.id).color, restaurants.color);
   assert.equal(getCategoryById(ws.id, restaurants.id).tripVersionOf, null);
   assert.equal(
     getAllCategories(ws.id, "expense").find((c) => c.id === tripRestaurants).tripVersionOf,
@@ -1220,6 +1234,30 @@ test("a trip version counts as a travel category for the needs-a-trip queue", ()
   assert.ok(!queued.includes(lookalikeRow));
   const rows = tripsQueries.loadTripTransactions(ws.id, [versionRow, lookalikeRow]);
   assert.deepEqual(rows.map((r) => r.isTravelCategory), [true, false]);
+});
+
+test("trip rows in a trip version carry the everyday category's colors", () => {
+  const { db, ws, add, trips } = tripVersionFixture("Trip versions color test");
+  const group = add("Synthetic Color Group");
+  const everyday = add("Synthetic Bakery Leaf", group);
+  db.prepare("UPDATE categories SET color = '#aa0000' WHERE id = ?").run(group);
+  db.prepare("UPDATE categories SET color = '#00bb00' WHERE id = ?").run(everyday);
+  const version = add("Trip Synthetic Bakery Leaf", trips.id);
+  const plainTravel = add("Synthetic Ferries Leaf", trips.id);
+  assert.deepEqual(setTripVersionOf(ws.id, version, everyday), { ok: true });
+  // A later change to the version's own color does not win over the everyday one.
+  db.prepare("UPDATE categories SET color = '#123456' WHERE id = ?").run(version);
+  const [versionRow, travelRow] = seedTransactions(db, ws.id, [
+    { date: "2026-06-20", currency: "ILS", chargedAmount: -90, description: "Synthetic Croissant", categoryId: version },
+    { date: "2026-06-21", currency: "ILS", chargedAmount: -91, description: "Synthetic Ferry Ride", categoryId: plainTravel },
+  ]);
+  const travelColor = getCategoryById(ws.id, trips.id).color;
+  const [v, p] = tripsQueries.loadTripTransactions(ws.id, [versionRow, travelRow]);
+  assert.deepEqual(
+    { color: v.categoryColor, parentColor: v.parentColor, parentName: v.parentName },
+    { color: "#00bb00", parentColor: "#aa0000", parentName: "Trips & Travel" }
+  );
+  assert.equal(p.parentColor, travelColor);
 });
 
 // Settings: the categories route links a trip version, and moves clear stale links.

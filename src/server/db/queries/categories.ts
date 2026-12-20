@@ -339,9 +339,20 @@ export function setTripVersionOf(
     }
   }
 
-  db.prepare(
-    "UPDATE categories SET trip_version_of = ? WHERE workspace_id = ? AND id = ?"
-  ).run(everydayId, workspaceId, id);
+  if (everydayId == null) {
+    db.prepare(
+      "UPDATE categories SET trip_version_of = NULL WHERE workspace_id = ? AND id = ?"
+    ).run(workspaceId, id);
+  } else {
+    // A trip version takes its everyday category's color, so trip breakdowns
+    // keep the colors the household knows. Unlinking keeps the color.
+    db.prepare(
+      `UPDATE categories
+       SET trip_version_of = ?,
+           color = (SELECT color FROM categories WHERE workspace_id = ? AND id = ?)
+       WHERE workspace_id = ? AND id = ?`
+    ).run(everydayId, workspaceId, everydayId, workspaceId, id);
+  }
   return { ok: true };
 }
 

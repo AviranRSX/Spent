@@ -719,6 +719,31 @@ test("loadTripVersions reads trip_version_of, per workspace", () => {
   assert.equal(scoringLabel("Trip Planning", versions), "Trip Planning");
 });
 
+test("loadTripVersions ignores a stale link, as the pipeline's index does", () => {
+  const env = seedTripWorkspace("TripStaleLinkWs");
+  const trips = env.cats["Trips & Travel"];
+  // The everyday end got children after it was linked.
+  const tripUtilities = addCategory(env, "Trip Utilities", "expense", trips);
+  linkTripVersion(tripUtilities, env.cats.Utilities);
+  addCategory(env, "Synthetic Water", "expense", env.cats.Utilities);
+  // The trip version end got children after it was linked.
+  linkTripVersion(env.cats["Trip Planning"], env.cats.Food);
+  const tripBars = addCategory(env, "Trip Bars", "expense", trips);
+  const bars = addCategory(env, "Bars", "expense");
+  linkTripVersion(tripBars, bars);
+  addCategory(env, "Synthetic Bar Child", "expense", tripBars);
+
+  assert.deepEqual(
+    [...loadTripVersions(env.ws).entries()].sort(),
+    [
+      ["Trip Groceries", "Groceries"],
+      ["Trip Restaurants", "Restaurants"],
+    ]
+  );
+  // An override still wins.
+  assert.equal(loadTripVersions(env.ws, new Map([[tripUtilities, env.cats.Groceries]])).get("Trip Utilities"), "Groceries");
+});
+
 test("tripVersionIdsByName links Trip <X> leaves by name (fallback without the column)", () => {
   const env = seedTripWorkspace("TripNameRuleWs");
   const trips = env.cats["Trips & Travel"];

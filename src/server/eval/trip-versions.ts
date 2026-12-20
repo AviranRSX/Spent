@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getDb } from "../db/index";
+import { queryTripVersionIndex } from "../lib/trip-version-index";
 
 export interface TripVersionCategoryRow {
   id: number;
@@ -8,8 +9,6 @@ export interface TripVersionCategoryRow {
   kind: string;
   parentId: number | null;
   hasChildren: number;
-  /** `categories.trip_version_of`; undefined when the database has no such column. */
-  tripVersionOf?: number | null;
 }
 
 const TRIP_PREFIX = "Trip ";
@@ -44,8 +43,10 @@ function hasTripVersionColumn(): boolean {
 /**
  * Trip version name to everyday category name, for one workspace.
  *
- * Reads `categories.trip_version_of`; on a database without that column it
- * falls back to the name rule (`tripVersionIdsByName`). `overrides` (trip
+ * Reads the links through `queryTripVersionIndex`, the loader the pipeline
+ * uses, so a stale link (an end that has children) is ignored here too; on a
+ * database without `trip_version_of` it falls back to the name rule
+ * (`tripVersionIdsByName`). `overrides` (trip
  * version id to everyday id) wins over both; an override whose ids are not
  * expense categories of this workspace is ignored.
  */
@@ -55,7 +56,6 @@ export function loadTripVersions(workspaceId: number, overrides?: Map<number, nu
     .prepare(
       `SELECT c.id, c.name, c.kind, c.parent_id AS parentId,
               EXISTS (SELECT 1 FROM categories ch WHERE ch.parent_id = c.id AND ch.workspace_id = c.workspace_id) AS hasChildren
-              ${withColumn ? ", c.trip_version_of AS tripVersionOf" : ""}
          FROM categories c
         WHERE c.workspace_id = ? AND c.kind = 'expense'`
     )
@@ -64,12 +64,7 @@ export function loadTripVersions(workspaceId: number, overrides?: Map<number, nu
   const byId = new Map(rows.map((r) => [r.id, r]));
   let everydayId: Map<number, number>;
   if (withColumn) {
-    everydayId = new Map();
-    for (const r of rows) {
-      if (r.tripVersionOf != null && r.tripVersionOf !== r.id && byId.has(r.tripVersionOf)) {
-        everydayId.set(r.id, r.tripVersionOf);
-      }
-    }
+    everydayId = new Map(queryTripVersionIndex(getDb(), workspaceId).versionOf);
   } else {
     everydayId = tripVersionIdsByName(rows);
   }

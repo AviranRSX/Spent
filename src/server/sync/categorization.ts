@@ -30,7 +30,15 @@ import {
   everydayCorrections,
   mapToTripVersions,
 } from "@/server/lib/trip-version-mapping";
-import type { CategoryMapping, MatchingDescriptionHistory } from "@/server/ai/types";
+import { promptSource } from "@/server/ai/prompt-render";
+import type { PromptVariant } from "@/server/ai/prompt-variants";
+import type {
+  AIProvider,
+  CategorizationOptions,
+  CategoryMapping,
+  MatchingDescriptionHistory,
+  TransactionForCategorization,
+} from "@/server/ai/types";
 import { LOW_CONFIDENCE_MAX } from "@/lib/transaction-review-filter";
 import { amountKey, ruleMatches, type CategorizationRule } from "@/lib/categorization-rules";
 import { kindForCategory } from "@/lib/category-kind";
@@ -128,6 +136,20 @@ function toDiagnosticHistory(
   );
 }
 
+/**
+ * Benchmark-only switches, used by the full-pipeline replay. Production calls
+ * pass none and keep today's behaviour: the configured provider, the
+ * production prompt, and review at `LOW_CONFIDENCE_MAX`.
+ */
+export interface CategorizationRunOptions {
+  /** Used as is, instead of `createAIProvider()`; Ollama is not started for it. */
+  aiProvider?: AIProvider;
+  /** Rendered the way the benchmark runner renders it. No examples or samples. */
+  promptVariant?: PromptVariant;
+  /** Decides `needsReview` for AI rows with a confidence. Other routes keep theirs. */
+  reviewPolicy?: (categoryName: string, confidence: number | null) => boolean;
+}
+
 function buildBatchMatchingHistory(
   batch: Array<{
     transaction: { description: string };
@@ -158,8 +180,15 @@ export async function categorizeWorkspaceTransactions(
   workspaceId: number,
   workspaceName: string,
   send: CategorizationEventSender = NOOP_SEND,
-  diagnosticSink?: CategorizationDiagnosticSink
+  diagnosticSink?: CategorizationDiagnosticSink,
+  options: CategorizationRunOptions = {}
 ): Promise<{ categorized: number; aiWarning: string | null }> {
+  const { promptVariant, reviewPolicy } = options;
+  if (promptVariant?.examples || promptVariant?.samples) {
+    throw new Error(
+      `Prompt variant ${promptVariant.id} needs examples or samples, which the pipeline does not support`
+    );
+  }
   const settings = getAppSettings(workspaceId);
   let categorized = 0;
   let aiWarning: string | null = null;
@@ -167,6 +196,7 @@ export async function categorizeWorkspaceTransactions(
   let ollamaReady: boolean | undefined;
 
   async function getReadyAIProvider() {
+    if (options.aiProvider) return options.aiProvider;
     if (aiProvider === undefined) {
       aiProvider = createAIProvider();
       if (!aiProvider) {
@@ -234,10 +264,31 @@ export async function categorizeWorkspaceTransactions(
     const categories = getAllCategories(workspaceId, kind);
     if (categories.length === 0) continue;
     const aiCategories = categories.filter((c) => !tripIndex.versionOf.has(c.id));
-    const categoryInput = aiCategories.map((c) => ({
-      name: c.name,
-      description: c.description,
-    }));
+    if (promptVariant?.crossKindSigned) {
+      // As the benchmark runner: the other kind's signed leaves, trip versions left out.
+      const other = getAllCategories(workspaceId, kind === "expense" ? "income" : "expense");
+      const parents = new Set(other.map((c) => c.parentId).filter((id) => id !== null));
+      for (const c of other) {
+        if (c.signed && !parents.has(c.id) && !tripIndex.versionOf.has(c.id)) {
+          aiCategories.push(c);
+        }
+      }
+    }
+    const overrides = promptVariant?.categoryDescriptionOverrides ?? null;
+    const categoryInput = aiCategories.map((c) => {
+      const extra =
+        overrides && Object.prototype.hasOwnProperty.call(overrides, c.name)
+          ? overrides[c.name]
+          : null;
+      return {
+        name: c.name,
+        description:
+          extra === null ? c.description : c.description ? `${c.description} ${extra}` : extra,
+      };
+    });
+    const variantOptions: CategorizationOptions["variant"] = promptVariant
+      ? { render: promptVariant.render, confidenceRubric: promptVariant.confidenceRubric }
+      : undefined;
     const pastCorrections = everydayCorrections(
       getRecentCorrections(workspaceId, kind),
       tripIndex,
@@ -453,12 +504,25 @@ export async function categorizeWorkspaceTransactions(
       let observedPrompt = { systemPrompt: "", userPrompt: "" };
       try {
         const mappings = await readyProvider.categorize(
-          batch.map((txn) => ({
-            description: txn.description,
-            amount: txn.chargedAmount,
-            currency: txn.originalCurrency,
-            memo: txn.memo,
-          })),
+          batch.map((txn): TransactionForCategorization => {
+            const base = {
+              description: txn.description,
+              amount: txn.chargedAmount,
+              currency: txn.originalCurrency,
+              memo: txn.memo,
+            };
+            // The structured fields a variant may render. Bank details are
+            // not stored in the database, so they stay empty here.
+            return promptVariant
+              ? {
+                  ...base,
+                  signedAmount: txn.chargedAmount,
+                  date: txn.date,
+                  source: promptSource(txn.provider),
+                  details: null,
+                }
+              : base;
+          }),
           categoryInput,
           {
             pastCorrections,
@@ -466,6 +530,7 @@ export async function categorizeWorkspaceTransactions(
             onPrompt(observation) {
               observedPrompt = observation;
             },
+            ...(variantOptions ? { variant: variantOptions } : {}),
           }
         );
 
@@ -475,6 +540,7 @@ export async function categorizeWorkspaceTransactions(
           aiConfidence: number | null;
         }[] = [];
         const reviewFlags: { id: number; needsReview: boolean }[] = [];
+        const kindFlips: number[] = [];
 
         for (const mapping of mappings) {
           const category = aiCategories.find(
@@ -488,14 +554,25 @@ export async function categorizeWorkspaceTransactions(
             categoryId: category.id,
             aiConfidence: confidence,
           });
+          if (category.kind !== kind) kindFlips.push(txn.id);
+          // A missing confidence is always reviewed. The policy sees the AI's
+          // everyday category, before trip version mapping, because its
+          // thresholds are fitted on everyday predictions.
           reviewFlags.push({
             id: txn.id,
-            needsReview: confidence == null || confidence <= LOW_CONFIDENCE_MAX,
+            needsReview:
+              confidence == null ||
+              (reviewPolicy
+                ? reviewPolicy(category.name, confidence)
+                : confidence <= LOW_CONFIDENCE_MAX),
           });
         }
 
         updates = mapToTripVersions(workspaceId, updates, tripIndex);
         batchUpdateCategories(workspaceId, updates);
+        // Only a cross-kind variant offers signed leaves of the other kind.
+        const otherKind = kind === "expense" ? "income" : "expense";
+        for (const id of kindFlips) setTransactionKind(workspaceId, id, otherKind);
         batchSetNeedsReview(workspaceId, reviewFlags);
         categorized += updates.length;
         diagnosticSink?.({

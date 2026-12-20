@@ -1,6 +1,23 @@
 import "server-only";
 
+import { getTransactionSourceType } from "../../lib/transaction-source-types";
 import type { TransactionForCategorization } from "./types";
+
+const INSTITUTIONS: Record<string, string> = {
+  hapoalim_bank_account: "Hapoalim",
+  leumi_bank_account: "Leumi",
+  max_bill: "Max",
+  isracard_bill: "Isracard",
+  cal_bill: "CAL",
+};
+
+/** The `source` a variant renders: card by provider, any other provider is bank. */
+export function promptSource(provider: string): NonNullable<TransactionForCategorization["source"]> {
+  return {
+    kind: getTransactionSourceType(provider) === "card" ? "card" : "bank",
+    institution: INSTITUTIONS[provider] ?? provider,
+  };
+}
 
 export interface RenderOptions {
   dedupeSegments: boolean;

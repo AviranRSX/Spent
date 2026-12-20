@@ -461,6 +461,7 @@ export interface CategorizationTransaction {
   originalCurrency: string;
   memo: string | null;
   date: string;
+  provider: string;
 }
 
 export function getTransactionsForCategorization(
@@ -472,7 +473,7 @@ export function getTransactionsForCategorization(
   return getDb()
     .prepare(
       `SELECT id, description, charged_amount as chargedAmount,
-              original_currency as originalCurrency, memo, date
+              original_currency as originalCurrency, memo, date, provider
        FROM transactions WHERE workspace_id = ? AND id IN (${placeholders})`
     )
     .all(workspaceId, ...ids) as CategorizationTransaction[];

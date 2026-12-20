@@ -5,7 +5,7 @@ import { groupOf, mulberry32 } from "@/lib/categorization-eval/metrics";
 import type { RunConfig } from "@/lib/categorization-eval/resource-guard";
 import { retrieveExamples, type RetrievalPoolRow } from "@/lib/categorization-eval/retrieval";
 import type { RowResult } from "@/lib/categorization-eval/types";
-import { renderTransactionLine, type RenderOptions } from "../ai/prompt-render";
+import { promptSource, renderTransactionLine, type RenderOptions } from "../ai/prompt-render";
 import type { PromptVariant } from "../ai/prompt-variants";
 import type { PromptVariantOptions } from "../ai/prompts";
 import type {
@@ -23,14 +23,6 @@ type Half = "tune" | "test";
 type Kind = "expense" | "income";
 
 const KINDS: Kind[] = ["expense", "income"];
-
-const INSTITUTIONS: Record<string, string> = {
-  hapoalim_bank_account: "Hapoalim",
-  leumi_bank_account: "Leumi",
-  max_bill: "Max",
-  isracard_bill: "Isracard",
-  cal_bill: "CAL",
-};
 
 export interface RunVariantOptions {
   provider: AIProvider;
@@ -58,7 +50,7 @@ function toTransaction(row: GoldRow): TransactionForCategorization {
     memo: row.memo,
     signedAmount: row.chargedAmount,
     date: row.date,
-    source: { kind: row.source === "card" ? "card" : "bank", institution: INSTITUTIONS[row.provider] ?? row.provider },
+    source: { kind: row.source === "card" ? "card" : "bank", institution: promptSource(row.provider).institution },
     details: row.details,
   };
 }

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import {
   deleteCategory,
   setCategoryParent,
+  setTripVersionOf,
   updateCategoryBudgetMode,
   updateCategoryDescription,
   updateCategorySigned,
@@ -33,6 +34,7 @@ export async function PATCH(
     description?: unknown;
     parentId?: unknown;
     signed?: unknown;
+    tripVersionOf?: unknown;
   };
 
   let applied = false;
@@ -122,6 +124,25 @@ export async function PATCH(
         { error: result.reason },
         { status }
       );
+    }
+    applied = true;
+  }
+
+  // Linking or unlinking does not re-map rows already filed.
+  if (typed.tripVersionOf !== undefined) {
+    if (
+      typed.tripVersionOf !== null &&
+      (typeof typed.tripVersionOf !== "number" || !Number.isInteger(typed.tripVersionOf))
+    ) {
+      return NextResponse.json(
+        { error: "tripVersionOf must be a category id or null" },
+        { status: 400 }
+      );
+    }
+    const result = setTripVersionOf(workspaceId, categoryId, typed.tripVersionOf);
+    if (!result.ok) {
+      const status = result.reason === "not-found" ? 404 : 400;
+      return NextResponse.json({ error: result.reason }, { status });
     }
     applied = true;
   }

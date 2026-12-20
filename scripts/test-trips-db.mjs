@@ -1,30 +1,11 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { registerHooks } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import test from "node:test";
 import Database from "better-sqlite3";
+import { registerSrcAliases } from "./phone-sync-test-helpers.mjs";
 
-const srcRoot = path.join(process.cwd(), "src");
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier.startsWith("@/")) {
-      const target = path.join(srcRoot, specifier.slice(2));
-      const withExt = path.extname(target) === "" ? `${target}.ts` : target;
-      return nextResolve(pathToFileURL(withExt).href, context);
-    }
-    if (
-      specifier.startsWith(".") &&
-      path.extname(specifier) === "" &&
-      context.parentURL?.includes("/src/")
-    ) {
-      return nextResolve(`${specifier}.ts`, context);
-    }
-    return nextResolve(specifier, context);
-  },
-});
+registerSrcAliases();
 
 const tmpRoot = path.join(process.cwd(), ".tmp-tests");
 mkdirSync(tmpRoot, { recursive: true });
@@ -1187,4 +1168,106 @@ test("a trip version counts as a travel category for the needs-a-trip queue", ()
   assert.ok(!queued.includes(lookalikeRow));
   const rows = tripsQueries.loadTripTransactions(ws.id, [versionRow, lookalikeRow]);
   assert.deepEqual(rows.map((r) => r.isTravelCategory), [true, false]);
+});
+
+// Settings: the categories route links a trip version, and moves clear stale links.
+const { ensureCategory, setCategoryParent } = await import("../src/server/db/queries/categories.ts");
+
+async function patchCategory(workspaceId, id, body) {
+  const { PATCH } = await import("../src/app/api/categories/[id]/route.ts");
+  const res = await PATCH(
+    new Request(`http://127.0.0.1/api/categories/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", "x-workspace-id": String(workspaceId) },
+      body: JSON.stringify(body),
+    }),
+    { params: Promise.resolve({ id: String(id) }) }
+  );
+  return { status: res.status, body: await res.json() };
+}
+
+test("PATCH tripVersionOf links and unlinks", async () => {
+  const { ws, trips, add } = tripVersionFixture("Trip versions route test");
+  const restaurants = getCategoryByName(ws.id, "Restaurants", "expense").id;
+  const tripDining = add("Trip Synthetic Dining", trips.id);
+  const tripMeals = add("Trip Synthetic Meals", trips.id);
+
+  assert.deepEqual(await patchCategory(ws.id, tripDining, { tripVersionOf: restaurants }), {
+    status: 200,
+    body: { success: true },
+  });
+  assert.equal(getCategoryById(ws.id, tripDining).tripVersionOf, restaurants);
+
+  // A refusal from setTripVersionOf comes back as its reason code.
+  assert.deepEqual(await patchCategory(ws.id, tripMeals, { tripVersionOf: restaurants }), {
+    status: 400,
+    body: { error: "already-has-version" },
+  });
+  assert.deepEqual(await patchCategory(ws.id, tripMeals, { tripVersionOf: tripMeals }), {
+    status: 400,
+    body: { error: "self" },
+  });
+  assert.deepEqual(await patchCategory(ws.id, restaurants, { tripVersionOf: tripMeals }), {
+    status: 400,
+    body: { error: "not-leaf" },
+  });
+  assert.equal((await patchCategory(ws.id, tripMeals, { tripVersionOf: 9_999_999 })).status, 404);
+  assert.equal((await patchCategory(ws.id, tripMeals, { tripVersionOf: "x" })).status, 400);
+  assert.equal(getCategoryById(ws.id, tripMeals).tripVersionOf, null);
+
+  assert.deepEqual(await patchCategory(ws.id, tripDining, { tripVersionOf: null }), {
+    status: 200,
+    body: { success: true },
+  });
+  assert.equal(getCategoryById(ws.id, tripDining).tripVersionOf, null);
+});
+
+test("moving categories clears trip version links that are no longer valid", () => {
+  const { ws, trips, add } = tripVersionFixture("Trip versions stale move test");
+  const restaurants = getCategoryByName(ws.id, "Restaurants", "expense").id;
+  const groceries = getCategoryByName(ws.id, "Groceries", "expense").id;
+  const looseLeaf = add("Synthetic Loose Leaf");
+  const otherGroup = add("Synthetic Group");
+  add("Synthetic Group Child", otherGroup);
+  const tripRestaurants = add("Trip Restaurants", trips.id);
+  const tripGroceries = add("Trip Groceries", trips.id);
+  const tripLoose = add("Trip Synthetic Loose", trips.id);
+  assert.deepEqual(setTripVersionOf(ws.id, tripRestaurants, restaurants), { ok: true });
+  assert.deepEqual(setTripVersionOf(ws.id, tripGroceries, groceries), { ok: true });
+  assert.deepEqual(setTripVersionOf(ws.id, tripLoose, looseLeaf), { ok: true });
+
+  // A trip version moved under another parent stays a valid link.
+  assert.equal(setCategoryParent(ws.id, tripRestaurants, otherGroup).ok, true);
+  assert.equal(getCategoryById(ws.id, tripRestaurants).tripVersionOf, restaurants);
+
+  // A trip version moved to top level has no parent: the link goes.
+  assert.equal(setCategoryParent(ws.id, tripRestaurants, null).ok, true);
+  assert.equal(getCategoryById(ws.id, tripRestaurants).tripVersionOf, null);
+
+  // An everyday target that gains a child is a group now: the link goes.
+  const newChild = add("Synthetic New Child");
+  assert.equal(setCategoryParent(ws.id, newChild, looseLeaf).ok, true);
+  assert.equal(getCategoryById(ws.id, tripLoose).tripVersionOf, null);
+
+  // Unrelated links are kept.
+  assert.equal(getCategoryById(ws.id, tripGroceries).tripVersionOf, groceries);
+
+  // A refused move changes nothing.
+  assert.equal(setCategoryParent(ws.id, tripGroceries, tripGroceries).ok, false);
+  assert.equal(getCategoryById(ws.id, tripGroceries).tripVersionOf, groceries);
+});
+
+test("creating a child under an everyday target clears its trip version link", () => {
+  const { ws, trips, add } = tripVersionFixture("Trip versions stale create test");
+  // New workspaces have no Food group: a childless top-level "Food" is a valid target.
+  const food = add("Food");
+  const tripFood = add("Trip Synthetic Food", trips.id);
+  assert.deepEqual(setTripVersionOf(ws.id, tripFood, food), { ok: true });
+  const groceries = getCategoryByName(ws.id, "Groceries", "expense").id;
+  assert.equal(deleteCategory(ws.id, groceries).ok, true);
+
+  // ensureCategory files a seeded name under its seeded parent, so Food gains a child.
+  const recreated = ensureCategory(ws.id, "Groceries");
+  assert.equal(recreated.parentId, food);
+  assert.equal(getCategoryById(ws.id, tripFood).tripVersionOf, null);
 });

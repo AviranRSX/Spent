@@ -261,12 +261,35 @@ export function setCategoryParent(
     }
   }
 
-  db.prepare(
-    "UPDATE categories SET parent_id = ? WHERE workspace_id = ? AND id = ?"
-  ).run(parentId, workspaceId, childId);
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE categories SET parent_id = ? WHERE workspace_id = ? AND id = ?"
+    ).run(parentId, workspaceId, childId);
+    clearStaleTripVersionLinks(workspaceId);
+  })();
 
   const updated = getCategoryById(workspaceId, childId);
   return { ok: true, category: updated as Category };
+}
+
+/**
+ * Clears `trip_version_of` on every link of the workspace that a move or a new
+ * child broke: the trip version must have a parent and no children, and the
+ * everyday target must have no children. Run inside the write's transaction.
+ */
+function clearStaleTripVersionLinks(workspaceId: number): void {
+  getDb()
+    .prepare(
+      `UPDATE categories SET trip_version_of = NULL
+        WHERE workspace_id = ?
+          AND trip_version_of IS NOT NULL
+          AND (
+            parent_id IS NULL
+            OR EXISTS (SELECT 1 FROM categories c WHERE c.workspace_id = categories.workspace_id AND c.parent_id = categories.id)
+            OR EXISTS (SELECT 1 FROM categories c WHERE c.workspace_id = categories.workspace_id AND c.parent_id = categories.trip_version_of)
+          )`
+    )
+    .run(workspaceId);
 }
 
 export type SetTripVersionOfResult =
@@ -450,11 +473,17 @@ export function ensureCategory(
   }
 
   const color = pickColor(trimmed.toLowerCase());
-  const result = getDb()
-    .prepare(
-      "INSERT INTO categories (workspace_id, parent_id, name, color, icon, kind) VALUES (?, ?, ?, ?, ?, ?)"
-    )
-    .run(workspaceId, parentId, trimmed, color, icon, kind);
+  const db = getDb();
+  const result = db.transaction(() => {
+    const inserted = db
+      .prepare(
+        "INSERT INTO categories (workspace_id, parent_id, name, color, icon, kind) VALUES (?, ?, ?, ?, ?, ?)"
+      )
+      .run(workspaceId, parentId, trimmed, color, icon, kind);
+    // The parent may have been a childless everyday target until now.
+    if (parentId !== null) clearStaleTripVersionLinks(workspaceId);
+    return inserted;
+  })();
 
   return {
     id: Number(result.lastInsertRowid),

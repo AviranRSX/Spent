@@ -114,13 +114,77 @@ const monthOf = (date: string) => date.slice(0, 7);
  * While it runs, `getDb()` returns the copy, so nothing else in the process
  * may use the database. The copy is deleted at the end.
  */
+interface ActiveReplay {
+  db: Database.Database | null;
+  dir: string;
+  /** The connection `getDb()` returned before the replay (the caller's). */
+  previous: Database.Database | undefined;
+}
+
+// The replay in progress, so a signal handler can remove its copy: a signal
+// ends the process without running runReplay's finally.
+let active: ActiveReplay | null = null;
+
+/**
+ * Closes the running replay's copy and deletes its folder, for a signal
+ * handler or a crash path that will not wait for `runReplay` to finish. It
+ * returns the connection the replay replaced so the caller can close it too.
+ * `globalThis._db` keeps pointing at the closed copy, so any query the replay
+ * still makes fails instead of opening another database. Synchronous,
+ * idempotent and never throws; null when no replay is running.
+ */
+export function abortActiveReplay(): { previous: Database.Database | undefined; removed: boolean } | null {
+  const current = active;
+  if (!current) return null;
+  active = null;
+  try {
+    current.db?.close();
+  } catch {
+    // Already closed.
+  }
+  return { previous: current.previous, removed: removeCopy(current.dir) };
+}
+
+function removeCopy(dir: string): boolean {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    return true;
+  } catch (error) {
+    try {
+      console.error(
+        `WARNING: could not delete the replay database copy ${dir} (${String(error)}). It holds real data: delete it by hand.`
+      );
+    } catch {
+      // Logging must not break cleanup.
+    }
+    return false;
+  }
+}
+
+/**
+ * Replays the workspace's categorization month by month (spec part 4) on a
+ * temp copy of `dbPath`: transactions, merchant memory, corrections and rules
+ * are removed, then each import batch (provider by calendar month, in month
+ * then provider order) is inserted uncategorized and run through the
+ * production pipeline with the injected provider, variant and review policy.
+ * Reviewed rows take their true label as the user would; the rest keep the
+ * pipeline's answer and feed later batches. A rule comes back right after the
+ * batch holding its first matching row.
+ *
+ * While it runs, `getDb()` returns the copy, so nothing else in the process
+ * may use the database, and only one replay runs at a time. The copy is
+ * deleted at the end, or by `abortActiveReplay`.
+ */
 export async function runReplay(opts: ReplayOptions): Promise<ReplayRow[]> {
+  if (active) throw new Error("A replay is already running in this process");
   const { dir, file } = copySource(opts.dbPath, opts.tmpDir ?? os.tmpdir());
   const previous = globalThis._db;
-  let db: Database.Database | null = null;
+  const mine: ActiveReplay = { db: null, dir, previous };
+  active = mine;
   try {
     // Opened inside the try so a failed open still removes the copy.
-    db = new Database(file);
+    const db = new Database(file);
+    mine.db = db;
     db.pragma("journal_mode = WAL");
     db.pragma("foreign_keys = ON");
     db.pragma("busy_timeout = 5000");
@@ -128,14 +192,12 @@ export async function runReplay(opts: ReplayOptions): Promise<ReplayRow[]> {
     globalThis._db = db;
     return await replayOnCopy(db, opts);
   } finally {
-    globalThis._db = previous;
-    db?.close();
-    try {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    } catch (error) {
-      console.error(
-        `WARNING: could not delete the replay database copy ${dir} (${String(error)}). It holds real data: delete it by hand.`
-      );
+    // After an abort the copy is already gone and the process is exiting.
+    if (active === mine) {
+      active = null;
+      globalThis._db = previous;
+      mine.db?.close();
+      removeCopy(dir);
     }
   }
 }

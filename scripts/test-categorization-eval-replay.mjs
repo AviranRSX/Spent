@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import Database from "better-sqlite3";
 import os from "node:os";
 import { registerHooks } from "node:module";
 import path from "node:path";
@@ -39,7 +40,9 @@ test.after(() => {
 });
 
 const { getDb } = await import("../src/server/db/index.ts");
-const { runReplay } = await import("../src/server/eval/replay.ts");
+const replayModule = await import("../src/server/eval/replay.ts");
+const { runReplay } = replayModule;
+const { closeAndRemoveCopies } = await import("./eval/cli-support.mjs");
 const { VARIANTS } = await import("../src/server/ai/prompt-variants.ts");
 const { normalizeMerchant } = await import("../src/server/lib/merchant-normalization.ts");
 
@@ -399,6 +402,51 @@ test("a copy that fails to open is still removed", async () => {
     assert.deepEqual(readdirSync(tmpParent), []);
   } finally {
     rmSync(tmpParent, { recursive: true, force: true });
+  }
+});
+
+test("an abort mid-replay closes both connections and removes both copies", async () => {
+  const env = seedWorkspace();
+  insertTxn(env, { date: "2026-02-01", description: "Synthetic newsstand", category: "Groceries" });
+  // As the CLI: an outer copy with an open connection, and the replay's own
+  // copy made inside it.
+  const outer = mkdtempSync(path.join(os.tmpdir(), "spent-eval-abort-test-"));
+  const outerFile = path.join(outer, "spent.db");
+  getDb().prepare("VACUUM INTO ?").run(outerFile);
+  const testDb = globalThis._db;
+  globalThis._db = new Database(outerFile);
+  let resolveAbort;
+  const aborted = new Promise((resolve) => {
+    resolveAbort = resolve;
+  });
+  // A signal arrives while the AI call is in flight: the cleanup runs and the
+  // process exits, so the replay's own finally never runs.
+  const provider = {
+    async categorize() {
+      const inner = readdirSync(outer).filter((name) => name.startsWith("spent-replay-"));
+      const ok = closeAndRemoveCopies({ abortReplay: replayModule.abortActiveReplay, copyDir: outer });
+      resolveAbort({ inner, ok });
+      return new Promise(() => {});
+    },
+  };
+  try {
+    void runReplay({
+      dbPath: outerFile,
+      workspaceId: env.ws,
+      excludeIds: [],
+      goldLabels: new Map(),
+      variant: VARIANTS.V0,
+      policy: GLOBAL_4,
+      provider,
+      tmpDir: outer,
+    });
+    const { inner, ok } = await aborted;
+    assert.equal(inner.length, 1, "the replay copy lives inside the outer copy");
+    assert.equal(ok, true);
+    assert.equal(existsSync(outer), false, "both copies are deleted");
+  } finally {
+    globalThis._db = testDb;
+    rmSync(outer, { recursive: true, force: true });
   }
 });
 

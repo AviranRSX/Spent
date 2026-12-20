@@ -6,9 +6,10 @@
 //
 // The source database is never written: it is copied into a temp dir first
 // and SPENT_DATA_DIR points at the copy before any src/server module loads.
-// Each repeat's replay works on its own copy of that copy (runReplay). The
-// copies hold real data in plaintext, so they are deleted on exit; a copy left
-// by a killed run is swept on the next run. The output folder holds real
+// Each repeat's replay works on its own copy of that copy (runReplay), made
+// inside the first copy's folder. The copies hold real data in plaintext, so
+// they are deleted on exit and on a signal; a copy left by a killed run is
+// swept on the next run. The output folder holds real
 // descriptions (view.html), so --out must be git-ignored or outside the repo.
 // The console prints counts and KPIs only.
 import fs from "node:fs";
@@ -18,6 +19,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   assertTmpDirOutsideRepo,
+  closeAndRemoveCopies,
   copyDatabaseReadOnly,
   gitCommit,
   makeRunDir,
@@ -27,7 +29,6 @@ import {
   readExclusionIds,
   readJsonIfExists,
   readTripCategoryOverrides,
-  removeTempCopy,
   REPLAY_COPY_NAME,
   sweepStaleCopies,
   UsageError,
@@ -60,20 +61,15 @@ registerHooks({
 const EXIT_PROVIDER_FAILED = 2;
 
 let tmpCopy = null;
+// Set once src/server/eval/replay.ts is loaded.
+let abortReplay = null;
 
-// Idempotent, synchronous and never throws, so it can also run from "exit".
+// Idempotent, synchronous and never throws, so it can also run from "exit"
+// and from a signal, when runReplay's own cleanup never runs.
 function cleanup() {
-  try {
-    globalThis._db?.close();
-  } catch {
-    // Closing twice or after an error is fine.
-  }
-  globalThis._db = undefined;
-  if (tmpCopy) {
-    const dir = tmpCopy;
-    tmpCopy = null;
-    if (!removeTempCopy(dir) && !process.exitCode) process.exitCode = 1;
-  }
+  const copyDir = tmpCopy;
+  tmpCopy = null;
+  if (!closeAndRemoveCopies({ abortReplay, copyDir }) && !process.exitCode) process.exitCode = 1;
 }
 
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) {
@@ -193,6 +189,7 @@ async function main() {
   process.env.SPENT_DATA_DIR = tmpCopy;
   const copyFile = path.join(tmpCopy, "spent.db");
   const m = await loadModules();
+  abortReplay = m.abortActiveReplay;
 
   const variant = buildVariant(args.variant, args, m);
   if (variant.examples || variant.samples) {
@@ -264,7 +261,8 @@ async function main() {
       variant,
       policy,
       provider: countingProvider(ai.provider, repeat, stats),
-      tmpDir: args.tmpDir,
+      // Inside the outer copy's folder, so every copy goes with it.
+      tmpDir: tmpCopy,
     });
     fs.appendFileSync(file("rows.jsonl"), rows.map((r) => `${JSON.stringify({ ...r, repeat })}\n`).join(""));
     for (const r of rows) {

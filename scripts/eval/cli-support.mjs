@@ -249,6 +249,37 @@ export function removeTempCopy(dir, { rm = fs.rmSync, log = (m) => console.error
 }
 
 /**
+ * The replay CLI's exit and signal cleanup. A signal ends the process without
+ * running `runReplay`'s finally, so `abortReplay` (`abortActiveReplay` from
+ * src/server/eval/replay.ts, once loaded) closes the running replay's copy and
+ * deletes it, and hands back the connection it replaced (the outer copy's).
+ * Both connections are closed before the outer copy folder is deleted: on
+ * Windows an open connection keeps the file busy. Synchronous, idempotent,
+ * never throws. Returns true when every copy is gone.
+ */
+export function closeAndRemoveCopies({ abortReplay = null, copyDir = null } = {}) {
+  let ok = true;
+  let previous;
+  try {
+    const aborted = abortReplay?.() ?? null;
+    previous = aborted?.previous;
+    if (aborted && !aborted.removed) ok = false;
+  } catch {
+    ok = false;
+  }
+  for (const db of [globalThis._db, previous]) {
+    try {
+      db?.close();
+    } catch {
+      // Closing twice or after an error is fine.
+    }
+  }
+  globalThis._db = undefined;
+  if (copyDir && !removeTempCopy(copyDir)) ok = false;
+  return ok;
+}
+
+/**
  * Removes leftover database copies under `parent` from benchmark runs that
  * were killed hard: only directories named like a copy (spent-eval- plus six
  * characters), last modified more than an hour ago, whose owner process is not

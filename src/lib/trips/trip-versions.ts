@@ -2,6 +2,8 @@
 // tripVersionOf points at its everyday leaf ("Restaurants"). Trip members use
 // the trip version; everything else, and all learning, uses the everyday leaf.
 
+import { isTravelParentName } from "./membership";
+
 export type TripVersionIndex = {
   /** Trip version id to its everyday category id. */
   versionOf: Map<number, number>;
@@ -42,4 +44,36 @@ export function mappedCategoryId(
 ): number {
   if (isTripMember) return index.everydayToVersion.get(id) ?? id;
   return index.versionOf.get(id) ?? id;
+}
+
+type TripVersionCandidate = {
+  id: number;
+  name: string;
+  kind: string;
+  parentId: number | null;
+  tripVersionOf: number | null;
+};
+
+/**
+ * Whether settings offer "Trip version of" for a category: an expense leaf
+ * in the travel group that is not itself the everyday target of another trip
+ * version. A category that already has a link keeps the control, so a link
+ * made before this rule can still be cleared. The server accepts more; this
+ * only keeps the choice where it makes sense.
+ */
+export function canOfferTripVersion(
+  category: TripVersionCandidate,
+  all: readonly TripVersionCandidate[]
+): boolean {
+  if (category.kind !== "expense") return false;
+  if (category.tripVersionOf != null) return true;
+  if (all.some((c) => c.parentId === category.id)) return false;
+  if (all.some((c) => c.id !== category.id && c.tripVersionOf === category.id)) return false;
+  const parent = all.find((c) => c.id === category.parentId);
+  return (
+    parent !== undefined &&
+    parent.parentId == null &&
+    parent.kind === "expense" &&
+    isTravelParentName(parent.name)
+  );
 }

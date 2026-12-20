@@ -694,3 +694,36 @@ test("buildTripVersionIndex keeps the first of two versions of one everyday leaf
   assert.equal(mappedCategoryId(20, false, index), 20);
   assert.equal(everydayCategoryId(20, index), 20);
 });
+
+test("canOfferTripVersion: only expense leaves in the travel group that are not an everyday target", async () => {
+  const { canOfferTripVersion } = await import("../src/lib/trips/trip-versions.ts");
+  // Synthetic ids: 1 travel group, 2 food group, 3 to 8 leaves, 9 income.
+  const cat = (id, name, parentId = null, extra = {}) => ({
+    id, name, kind: "expense", parentId, tripVersionOf: null, ...extra,
+  });
+  const all = [
+    cat(1, "Trips & Travel"),
+    cat(2, "Food"),
+    cat(3, "Trip Diners", 1),
+    cat(4, "Diners", 2),
+    cat(5, "Loose"),
+    cat(6, "Trip Linked", 1, { tripVersionOf: 4 }),
+    cat(7, "Trip Target", 1),
+    cat(8, "Trip Other", 1, { tripVersionOf: 7 }),
+    cat(9, "Synthetic Income", null, { kind: "income" }),
+    cat(10, "Stale Link", 2, { tripVersionOf: 5 }),
+  ];
+  const offer = (id) => canOfferTripVersion(all.find((c) => c.id === id), all);
+  assert.equal(offer(3), true, "a travel-group leaf");
+  assert.equal(offer(6), true, "a linked trip version keeps the control");
+  assert.equal(offer(4), false, "a leaf outside the travel group");
+  assert.equal(offer(5), false, "a top-level leaf");
+  assert.equal(offer(1), false, "the travel group itself");
+  assert.equal(offer(7), false, "the everyday target of another trip version");
+  assert.equal(offer(9), false, "an income category");
+  // A link made before this rule can still be cleared.
+  assert.equal(offer(10), true);
+  // Group name match ignores case, as isTravelParentName does.
+  const lower = all.map((c) => (c.id === 1 ? { ...c, name: "trips & travel" } : c));
+  assert.equal(canOfferTripVersion(lower[2], lower), true);
+});

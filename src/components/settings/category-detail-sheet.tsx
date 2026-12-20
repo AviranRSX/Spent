@@ -42,6 +42,7 @@ import {
   updateCategoryDescription,
 } from "@/lib/api";
 import type { Category, CategoryWithData } from "@/lib/types";
+import { canOfferTripVersion } from "@/lib/trips/trip-versions";
 
 const NONE_VALUE = "__none__";
 const DESCRIPTION_MAX = 500;
@@ -117,9 +118,8 @@ function Body({
     [allCategories, category.id]
   );
   const isParentGroup = childCategories.length > 0 || data?.isParent === true;
-  // Only an expense leaf inside a group can be a trip version.
-  const canBeTripVersion =
-    category.kind === "expense" && category.parentId != null && !isParentGroup;
+  // Only an expense leaf in the travel group that no trip version points at.
+  const canBeTripVersion = !isParentGroup && canOfferTripVersion(category, allCategories);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto">

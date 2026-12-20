@@ -89,6 +89,7 @@ Spent does not track investments themselves (balances, returns, portfolios).
 
 - A trip is a label on top of a transaction's category, never a category. A restaurant abroad stays `Restaurants` (or its trip version, below) and also belongs to its trip.
 - **Trip versions.** An expense leaf with `categories.trip_version_of` set (for example `Trip Restaurants` for `Restaurants`) is that everyday leaf's trip version. The AI never sees trip versions and learning (merchant memory, corrections, history vote) stores the everyday leaf. A rule moves rows: a member of a confirmed trip (manual or during, `tripVersionMemberIds`) goes to the trip version, anything else in a trip version goes back to the everyday leaf. The pipeline applies it after each decision (`src/server/lib/trip-version-mapping.ts`), and every trip write re-runs it in the same transaction through `runTripWrite` in `src/server/trips/remap.ts`, only for the affected rows: the given rows for assignment changes, and for create, edit or delete the rows whose trip version membership differs before and after the write. A rename moves nothing, and a manual label on a row whose membership did not change stays. The move changes only `category_id`, never `category_source`, confidence, `needs_review` or `category_decided_at`.
+- Linking a trip version in settings (or clearing the link) does not move rows already filed: they move only when a later categorization or trip write maps them. Settings offer the link only for expense leaves in the `Trips & Travel` group that no trip version points at (`canOfferTripVersion`).
 - A travel category is an expense leaf under the top-level `Trips & Travel` group (matched by name, `TRAVEL_PARENT_NAME`), so trip versions join the needs-a-trip queue and the trip prompt. `loadTripTransactions` sets `isTravelCategory` on each row.
 - Membership is computed on read by `resolveTripMembership` in `src/lib/trips/membership.ts` (manual, during, before, then the needs-a-trip queue). Only manual decisions are stored, in `trip_assignments`.
 - Trip totals use `completed` members only, as `-SUM(charged_amount)`. Pending members are listed but not counted.
@@ -172,6 +173,8 @@ Upload limits: 20 files, 15 MB per file, 50 MB total (`src/server/imports/import
 2. **History majority vote** (`src/server/sync/description-history.ts`): if the normalized description has at least `HISTORY_DATABASE_THRESHOLD` (5) categorized past transactions and a clear winner, use it. Ties or thin history go to AI.
 3. **AI** (`src/server/ai/`): remaining rows in batches of 50. The prompt includes category descriptions, recent user corrections, and matching history. Results carry `ai_confidence`; low confidence sets `needs_review`.
 
+After each route, results go through the trip version mapping (`mapToTripVersions` in `src/server/lib/trip-version-mapping.ts`) before they are written: a trip member moves to the trip version of its everyday leaf (never a row whose natural kind is not expense), anything else in a trip version moves back. `categorizeWorkspaceTransactions` also takes benchmark-only options (`CategorizationRunOptions`: an injected AI provider, a prompt variant and a review policy) that only the replay (`src/server/eval/replay.ts`) passes; production passes none. The AI's category list for a variant comes from `src/server/ai/variant-categories.ts`, shared with the benchmark runner.
+
 Rules are created from a transaction (create-rule dialog) and listed in `/settings/categories`. Home's Needs attention card reminds `RULE_ENDING_LEAD_DAYS` (30) before a rule's `valid_until`, with extend or dismiss.
 
 `npm run debug:import-classification` prints the routing decision per transaction.
@@ -219,13 +222,14 @@ A workspace is a data scope, not an account. One local user can keep separate wo
 - `src/server/db/queries/transactions.ts`: dedup-on-insert and transaction queries.
 - `src/lib/trips/`: trip membership, detection, totals and validation (pure, node-testable).
 - `src/server/db/queries/trips.ts`, `src/server/trips/detection.ts`: trip queries and suggestion detection.
+- `src/lib/trips/trip-versions.ts`: trip version index and mapping rule (pure). `src/server/lib/trip-version-index.ts`: loads the valid links (`queryTripVersionIndex`), used by every caller. `src/server/lib/trip-version-mapping.ts`: maps pipeline results to trip versions. `src/server/trips/remap.ts`: re-maps rows after trip writes (`runTripWrite`).
 - `src/server/ai/factory.ts`: returns `ClaudeProvider`, `OpenAIProvider`, `OllamaProvider`, or null.
 - `src/server/ai/prompts.ts`: categorization prompt shared by every provider.
 - `src/server/ai/prompt-render.ts`: renders one transaction line of the prompt (production format, plus the structured fields the benchmark variants use).
 - `src/server/ai/prompt-variants.ts`: prompt variants for the categorization benchmark; V0 is the production prompt.
-- `src/server/eval/`: categorization benchmark: gold set loader (`gold-set.ts`) and variant runner (`runner.ts`).
+- `src/server/eval/`: categorization benchmark: gold set loader (`gold-set.ts`), variant runner (`runner.ts`), and the full-pipeline replay (`replay.ts`), which replays the workspace month by month through the production pipeline on a temp copy of the database.
 - `src/lib/categorization-eval/`: pure benchmark logic: tune/test split, KPIs and metrics, retrieval, resource guard, Leumi file matching, threshold sweep and comparison (`report.ts`).
-- `scripts/eval-*.mjs`: benchmark command lines (`eval-categorization.mjs`, `eval-sweep.mjs`), with helpers in `scripts/eval/`.
+- `scripts/eval-*.mjs`: benchmark command lines (`eval-categorization.mjs`, `eval-sweep.mjs`, `eval-replay.mjs`, `eval-card-exclusions.mjs`), with helpers in `scripts/eval/`.
 - `src/lib/ai-models.ts`: Claude and OpenAI model lists and defaults. `src/lib/ollama-model-options.ts`: recommended Ollama models and `DEFAULT_OLLAMA_MODEL`.
 - `src/server/api-handlers/`: GET handlers shared by the desktop API routes and the phone router (`src/mobile/router.ts`).
 - `src/server/lib/category-decisions.ts`: recategorize and approve writes, shared by the desktop routes, the phone, and the PC change applier. Sets `category_decided_at`. Enforces the signed-category kind rule.
@@ -288,6 +292,7 @@ npm run test:phone-sync  # phone sync: crypto, snapshot, change apply, router, h
 npm run test:eval        # categorization benchmark: split, metrics, prompt variants, runner, CLI, sweep (synthetic data only)
 npm run eval:categorization  # benchmark prompt variants on the gold set; reads a read-only copy of the database, writes to data/eval/; cloud providers only with --provider and an env API key
 npm run eval:sweep       # threshold sweep and paired comparison over saved benchmark runs (variant@run-id entries); no model calls, writes into data/eval/runs/
+npm run eval:replay      # replay the full categorization pipeline month by month on a temp copy of the database; writes data/eval/replays/
 npm run seed:demo        # add or replace a "Demo" workspace with synthetic data (SPENT_DATA_DIR for a separate DB)
 npm run mobile:build     # phone static export into out-mobile/ (never touches .next/)
 npm run mobile:sync      # mobile:build plus cap sync android

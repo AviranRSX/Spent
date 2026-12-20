@@ -7,8 +7,10 @@ export type TransactionReviewFilter =
 /**
  * AI confidence is on a 1-7 scale. Results at or below this value are
  * flagged for review during categorization and counted as low confidence.
+ * 6 comes from the v2 categorization benchmark (lowest review-plus-silent-
+ * error cost for the production prompt).
  */
-export const LOW_CONFIDENCE_MAX = 4;
+export const LOW_CONFIDENCE_MAX = 6;
 
 const REVIEW_FILTERS: readonly TransactionReviewFilter[] = [
   "all",

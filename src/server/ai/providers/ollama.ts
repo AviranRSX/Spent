@@ -42,11 +42,13 @@ export class OllamaProvider implements AIProvider {
       categories,
       allowProposals,
       pastCorrections,
-      options?.matchingHistory ?? []
+      options?.matchingHistory ?? [],
+      options?.variant
     );
 
     options?.onPrompt?.({ systemPrompt: SYSTEM_PROMPT, userPrompt: prompt });
 
+    const startedAt = Date.now();
     const response = await fetch(`${this.baseUrl}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -59,8 +61,11 @@ export class OllamaProvider implements AIProvider {
         stream: false,
         think: false,
         options: {
-          temperature: 0,
-          num_ctx: 8192,
+          temperature: options?.sampling?.temperature ?? 0,
+          num_ctx: options?.sampling?.numCtx ?? 8192,
+          ...(options?.sampling?.seed !== undefined
+            ? { seed: options.sampling.seed }
+            : {}),
         },
         format: CATEGORIZATION_FORMAT,
       }),
@@ -72,7 +77,14 @@ export class OllamaProvider implements AIProvider {
 
     const data = (await response.json()) as {
       message?: { content?: string };
+      prompt_eval_count?: number;
+      eval_count?: number;
     };
+    options?.onUsage?.({
+      promptTokens: data.prompt_eval_count ?? null,
+      outputTokens: data.eval_count ?? null,
+      durationMs: Date.now() - startedAt,
+    });
     const text = data.message?.content ?? "";
 
     return parseCategorizationResponse(

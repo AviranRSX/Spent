@@ -47,6 +47,7 @@ interface ResponsesApiResult {
   status?: string;
   incomplete_details?: { reason?: string } | null;
   error?: { message?: string } | null;
+  usage?: { input_tokens?: number; output_tokens?: number } | null;
   output?: Array<{
     type?: string;
     content?: Array<{ type?: string; text?: string; refusal?: string }>;
@@ -71,11 +72,13 @@ export class OpenAIProvider implements AIProvider {
       categories,
       allowProposals,
       pastCorrections,
-      options?.matchingHistory ?? []
+      options?.matchingHistory ?? [],
+      options?.variant
     );
 
     options?.onPrompt?.({ systemPrompt: SYSTEM_PROMPT, userPrompt: prompt });
 
+    const startedAt = Date.now();
     const response = await fetch(OPENAI_RESPONSES_URL, {
       method: "POST",
       headers: {
@@ -90,12 +93,18 @@ export class OpenAIProvider implements AIProvider {
         // would only add cost and latency.
         reasoning: { effort: "none" },
         max_output_tokens: 4096,
+        // Only sent for experiments; production never sets sampling.
+        ...(options?.sampling?.temperature !== undefined
+          ? { temperature: options.sampling.temperature }
+          : {}),
         store: false,
         text: { format: CATEGORIZATION_FORMAT },
       }),
     });
 
     const data = (await response.json().catch(() => ({}))) as ResponsesApiResult;
+
+    const durationMs = Date.now() - startedAt;
 
     if (!response.ok) {
       const detail = data.error?.message ?? response.statusText;
@@ -106,6 +115,12 @@ export class OpenAIProvider implements AIProvider {
       const reason = data.incomplete_details?.reason ?? "unknown reason";
       throw new Error(`OpenAI response was incomplete: ${reason}`);
     }
+
+    options?.onUsage?.({
+      promptTokens: data.usage?.input_tokens ?? null,
+      outputTokens: data.usage?.output_tokens ?? null,
+      durationMs,
+    });
 
     const parts = (data.output ?? [])
       .filter((item) => item.type === "message")

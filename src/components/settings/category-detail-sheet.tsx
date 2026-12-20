@@ -35,12 +35,14 @@ import {
   deleteCategory,
   getCategories,
   setCategoryParent,
+  setCategoryTripVersionOf,
   updateBudget,
   updateCategoryBudgetMode,
   updateCategorySigned,
   updateCategoryDescription,
 } from "@/lib/api";
 import type { Category, CategoryWithData } from "@/lib/types";
+import { canOfferTripVersion } from "@/lib/trips/trip-versions";
 
 const NONE_VALUE = "__none__";
 const DESCRIPTION_MAX = 500;
@@ -116,6 +118,8 @@ function Body({
     [allCategories, category.id]
   );
   const isParentGroup = childCategories.length > 0 || data?.isParent === true;
+  // Only an expense leaf in the travel group that no trip version points at.
+  const canBeTripVersion = !isParentGroup && canOfferTripVersion(category, allCategories);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto">
@@ -151,6 +155,10 @@ function Body({
           category={category}
           eligibleParents={eligibleParents}
         />
+
+        {canBeTripVersion ? (
+          <TripVersionSection category={category} allCategories={allCategories} />
+        ) : null}
 
         <DescriptionSection category={category} />
 
@@ -505,6 +513,109 @@ function GroupSection({
         <p className="text-[11px] text-muted-foreground">
           Use a parent group to roll spending up. Most users keep the defaults.
         </p>
+      </div>
+    </section>
+  );
+}
+
+const TRIP_VERSION_ERROR_KEYS = {
+  "not-leaf": "tripVersionErrorNotLeaf",
+  "not-expense": "tripVersionErrorNotExpense",
+  "already-has-version": "tripVersionErrorAlreadyHasVersion",
+  self: "tripVersionErrorSelf",
+  "not-found": "tripVersionErrorNotFound",
+} as const;
+
+function tripVersionErrorKey(message: string) {
+  try {
+    const { error } = JSON.parse(message) as { error?: string };
+    if (error && error in TRIP_VERSION_ERROR_KEYS) {
+      return TRIP_VERSION_ERROR_KEYS[error as keyof typeof TRIP_VERSION_ERROR_KEYS];
+    }
+  } catch {
+    /* not JSON */
+  }
+  return "tripVersionErrorFailed";
+}
+
+function TripVersionSection({
+  category,
+  allCategories,
+}: {
+  category: Category;
+  allCategories: Category[];
+}) {
+  const t = useTranslations("settings.categories");
+  const queryClient = useQueryClient();
+  const current = category.tripVersionOf;
+
+  // Childless expense categories that are not trip versions and have no other
+  // trip version. The current target always stays listed.
+  const options = useMemo(() => {
+    const parentIds = new Set(allCategories.map((c) => c.parentId));
+    const taken = new Set(
+      allCategories
+        .filter((c) => c.tripVersionOf != null && c.id !== category.id)
+        .map((c) => c.tripVersionOf)
+    );
+    return allCategories
+      .filter(
+        (c) =>
+          c.id === current ||
+          (c.kind === "expense" &&
+            c.id !== category.id &&
+            !parentIds.has(c.id) &&
+            c.tripVersionOf == null &&
+            !taken.has(c.id))
+      )
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [allCategories, category.id, current]);
+
+  const mutation = useMutation({
+    mutationFn: (next: number | null) => setCategoryTripVersionOf(category.id, next),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["categories"] });
+      toast.success(t("tripVersionSaved"));
+    },
+    onError: (err: Error) => {
+      toast.error(t(tripVersionErrorKey(err.message)));
+    },
+  });
+
+  const value = current == null ? NONE_VALUE : String(current);
+
+  return (
+    <section>
+      <div className="text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+        {t("tripVersionTitle")}
+      </div>
+      <div className="mt-3 rounded-xl border border-border bg-card p-4 space-y-2">
+        <Label>{t("tripVersionLabel")}</Label>
+        <Select
+          value={value}
+          onValueChange={(v) => {
+            if (!v || v === value) return;
+            mutation.mutate(v === NONE_VALUE ? null : Number(v));
+          }}
+          disabled={mutation.isPending}
+        >
+          <SelectTrigger>
+            <SelectValue>
+              {(v: string) =>
+                options.find((c) => String(c.id) === v)?.name ?? t("tripVersionNone")
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NONE_VALUE}>{t("tripVersionNone")}</SelectItem>
+            {options.map((c) => (
+              <SelectItem key={c.id} value={String(c.id)}>
+                {c.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <p className="text-[11px] text-muted-foreground">{t("tripVersionHint")}</p>
       </div>
     </section>
   );

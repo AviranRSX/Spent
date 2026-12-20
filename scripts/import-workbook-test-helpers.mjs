@@ -198,7 +198,12 @@ ${row(["03/07/2026", "03/07/2026", "הוראת קבע", "5550002", "1,250.00", "
 // to the older "123-456789/01" form so both exports share one account.
 export const LEUMI_WORKBOOK_ACCOUNT_LINE = "מס` חשבון: 123-330456/78901 | תאריך שמירה/הדפסה: 01/08/2026";
 
-export function buildLeumiWorkbook() {
+const LEUMI_WORKBOOK_DEFAULT_ROWS = [
+  [excelSerial("2026-07-03"), excelSerial("2026-07-03"), "הוראת קבע", 5550002, 1250, "", 10750, "", "העברה ל: משכיר לדוגמה"],
+  [excelSerial("2026-07-01"), excelSerial("2026-07-01"), "העברת משכורת", 5550001, "", 9000, 12000, "", ""],
+];
+
+export function buildLeumiWorkbook(transactionRows = LEUMI_WORKBOOK_DEFAULT_ROWS) {
   return buildOpenXmlWorkbook(
     [
       [],
@@ -211,8 +216,7 @@ export function buildLeumiWorkbook() {
       ["* פירוט הפעולות להיום אינו סופי ועשוי להשתנות"],
       [],
       ["תאריך", "תאריך ערך", "תיאור", "אסמכתה", "חובה", "זכות", "יתרה בש\"ח", "הערה", "מידע נוסף"],
-      [excelSerial("2026-07-03"), excelSerial("2026-07-03"), "הוראת קבע", 5550002, 1250, "", 10750, "", "העברה ל: משכיר לדוגמה"],
-      [excelSerial("2026-07-01"), excelSerial("2026-07-01"), "העברת משכורת", 5550001, "", 9000, 12000, "", ""],
+      ...transactionRows,
     ],
     { sheetName: "תנועות בחשבון" }
   );

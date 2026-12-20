@@ -13,6 +13,8 @@ import { getAllCategories } from "@/server/db/queries/categories";
 import { kindForCategory } from "@/lib/category-kind";
 import { detectKind } from "@/server/lib/transfers";
 import { getDb } from "@/server/db/index";
+import { loadTripVersionIndex } from "@/server/lib/trip-version-index";
+import { everydayCategoryId } from "@/lib/trips/trip-versions";
 
 /**
  * The user's recategorize decision. Shared by the desktop route and by the
@@ -34,6 +36,10 @@ export function applyUserCategory(
  * Files a transaction under a category. The row's kind follows the category
  * (transfers stay transfers). `learn` also writes merchant memory and the
  * correction log; rule-driven callers pass false.
+ *
+ * The row keeps exactly the category picked, trip version or not, but learning
+ * always records the everyday category: trip-only labels must not become what
+ * the household knows about a merchant.
  */
 export function applyCategoryDecision(
   workspaceId: number,
@@ -82,26 +88,30 @@ export function applyCategoryDecision(
     (before.kind === "expense" || before.kind === "income") &&
     (category.kind === "expense" || category.kind === "income")
   ) {
+    const tripIndex = loadTripVersionIndex(workspaceId);
+    const learnedId = everydayCategoryId(categoryId, tripIndex);
     recordMerchantCategory(
       workspaceId,
       before.description,
-      categoryId,
+      learnedId,
       category.kind,
       "user"
     );
 
     // If the user just overrode an AI-set category, log it as a correction
     // so the categorizer learns not to repeat the mistake on similar merchants.
-    if (
-      before.categorySource === "ai" &&
-      before.categoryId != null &&
-      before.categoryId !== categoryId
-    ) {
+    // Moving a row only between an everyday category and its trip version is
+    // not an AI mistake.
+    const aiId =
+      before.categoryId != null
+        ? everydayCategoryId(before.categoryId, tripIndex)
+        : null;
+    if (before.categorySource === "ai" && aiId != null && aiId !== learnedId) {
       recordCorrection(
         workspaceId,
         before.description,
-        before.categoryId,
-        categoryId,
+        aiId,
+        learnedId,
         category.kind
       );
     }
@@ -139,7 +149,7 @@ export function approveCategory(
       recordMerchantCategory(
         workspaceId,
         ctx.description,
-        ctx.categoryId,
+        everydayCategoryId(ctx.categoryId, loadTripVersionIndex(workspaceId)),
         category.kind,
         "approved-ai"
       );

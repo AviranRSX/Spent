@@ -11,6 +11,7 @@ import {
   type MembershipTransaction,
   type MembershipTrip,
   type TripStatus,
+  TRAVEL_PARENT_NAME,
 } from "@/lib/trips/membership";
 import { summarizeTrip, tripPhase } from "@/lib/trips/summary";
 import type {
@@ -184,21 +185,26 @@ export function loadTripTransactions(
     idFilter = ` AND t.id IN (${ids.map(() => "?").join(",")})`;
     params.push(...ids);
   }
-  return getDb()
+  const rows = getDb()
     .prepare(
       `SELECT t.id, substr(t.date, 1, 10) AS date,
               t.original_currency AS originalCurrency, t.kind, t.description,
               t.charged_amount AS chargedAmount, t.original_amount AS originalAmount,
               t.status, t.category_id AS categoryId, t.category_source AS categorySource, t.provider,
               c.name AS categoryName, c.color AS categoryColor,
-              p.name AS parentName, p.color AS parentColor
+              p.name AS parentName, p.color AS parentColor,
+              (c.kind = 'expense' AND p.parent_id IS NULL AND p.kind = 'expense'
+               AND lower(p.name) = lower(?)) AS isTravelCategory
        FROM transactions t
        LEFT JOIN categories c ON c.id = t.category_id AND c.workspace_id = t.workspace_id
        LEFT JOIN categories p ON p.id = c.parent_id AND p.workspace_id = t.workspace_id
        WHERE t.workspace_id = ? AND t.kind != 'transfer'${idFilter}
        ORDER BY t.date, t.id`
     )
-    .all(...params) as TripTransactionRow[];
+    .all(TRAVEL_PARENT_NAME, ...params) as Array<
+    Omit<TripTransactionRow, "isTravelCategory"> & { isTravelCategory: number | null }
+  >;
+  return rows.map((row) => ({ ...row, isTravelCategory: row.isTravelCategory === 1 }));
 }
 
 export function listTripAssignments(workspaceId: number): MembershipAssignment[] {
@@ -470,6 +476,46 @@ export function getTransactionTripInfo(
     }
   }
   return info;
+}
+
+/**
+ * Rows that use trip versions: members of a confirmed trip by a manual
+ * assignment or by date ("during"). Prepayments ("pre") keep the everyday
+ * category. `categoryName` is the category the row is about to get, since the
+ * online-merchant check reads it.
+ */
+export function tripVersionMemberIds(
+  workspaceId: number,
+  rows: ReadonlyArray<{ id: number; categoryName: string | null }>
+): Set<number> {
+  return new Set(tripVersionMembers(workspaceId, rows).keys());
+}
+
+/** Same rule as `tripVersionMemberIds`, keyed by row id with the owning trip's id. */
+export function tripVersionMembers(
+  workspaceId: number,
+  rows: ReadonlyArray<{ id: number; categoryName: string | null }>
+): Map<number, number> {
+  const members = new Map<number, number>();
+  if (rows.length === 0) return members;
+  const trips = listTrips(workspaceId);
+  if (!trips.some((trip) => trip.status === "confirmed")) return members;
+  const nameById = new Map(rows.map((r) => [r.id, r.categoryName] as const));
+  const loaded = loadTripTransactions(workspaceId, [...nameById.keys()]).map((row) => ({
+    ...row,
+    categoryName: nameById.get(row.id) ?? null,
+  }));
+  const memberships = resolveTripMembership(
+    loaded,
+    trips.map(toMembershipTrip),
+    listTripAssignments(workspaceId)
+  );
+  for (const [id, m] of memberships) {
+    if (m.kind === "member" && (m.reason === "manual" || m.reason === "during")) {
+      members.set(id, m.tripId);
+    }
+  }
+  return members;
 }
 
 /**

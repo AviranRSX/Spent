@@ -315,7 +315,11 @@ test("parses the Leumi workbook export like the older HTML export", async () => 
   assert.deepEqual(workbook.rowIssues, []);
   // Same account, dates, amounts, descriptions and references, so the dedup
   // hash matches and overlapping exports never double count.
-  assert.deepEqual(workbook.transactions.sort(byDate), html.transactions.sort(byDate));
+  // The memo is not part of the hash and only the newer export carries מידע נוסף.
+  const withoutMemo = (t) => ({ ...t, memo: undefined });
+  workbook.transactions.sort(byDate);
+  html.transactions.sort(byDate);
+  assert.deepEqual(workbook.transactions.map(withoutMemo), html.transactions.map(withoutMemo));
   assert.deepEqual(
     workbook.transactions.map((t) => [t.accountNumber, t.date, t.chargedAmount, t.identifier]),
     [
@@ -323,6 +327,37 @@ test("parses the Leumi workbook export like the older HTML export", async () => 
       [FIXTURE_ACCOUNTS.leumi_bank_account, "2026-07-03", -1250, "5550002"],
     ]
   );
+});
+
+test("leumi workbook reads מידע נוסף into memo", async () => {
+  const result = await parseWorkbookBuffer(await buildLeumiWorkbook(), {
+    templateType: "leumi_bank_account",
+    sourceLabel: "Leumi",
+  });
+  const standingOrder = result.transactions.find((t) => t.description === "הוראת קבע");
+  const salary = result.transactions.find((t) => t.description === "העברת משכורת");
+  assert.equal(standingOrder.memo, "העברה ל: משכיר לדוגמה");
+  assert.equal(salary.memo, undefined);
+});
+
+test("leumi workbook joins הערה and מידע נוסף", async () => {
+  const buffer = await buildLeumiWorkbook([
+    [excelSerial("2026-07-03"), excelSerial("2026-07-03"), "הוראת קבע", 5550002, 1250, "", 10750, "הערה לדוגמה", "פרט לדוגמה"],
+  ]);
+  const result = await parseWorkbookBuffer(buffer, {
+    templateType: "leumi_bank_account",
+    sourceLabel: "Leumi",
+  });
+  assert.equal(result.transactions[0].memo, "הערה לדוגמה · פרט לדוגמה");
+});
+
+test("leumi html export memo is unchanged", async () => {
+  const result = await parseWorkbookBuffer(buildLeumiHtml(), {
+    templateType: "leumi_bank_account",
+    sourceLabel: "Leumi",
+  });
+  // The fixture's הערה column is empty on both rows; תאור מורחב is not mapped.
+  assert.deepEqual(result.transactions.map((t) => t.memo), [undefined, undefined]);
 });
 
 test("reports exact Leumi workbook row problems", async () => {

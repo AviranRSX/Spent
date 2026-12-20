@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { rmSync } from "node:fs";
+import { createTempDataDir, registerSrcAliases } from "./phone-sync-test-helpers.mjs";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -14,6 +16,14 @@ registerHooks({
     }
     return nextResolve(specifier, context);
   },
+});
+
+// The pipeline tests below open a database: keep it in a temp data dir.
+const pipelineDataDir = createTempDataDir("spent-ai-logic-");
+registerSrcAliases();
+test.after(() => {
+  globalThis._db?.close();
+  rmSync(pipelineDataDir, { recursive: true, force: true });
 });
 
 const transfers = await import("../src/server/lib/transfers.ts");
@@ -371,7 +381,9 @@ test("history query isolates workspace kind and categorized rows", async () => {
         id INTEGER PRIMARY KEY,
         workspace_id INTEGER NOT NULL,
         name TEXT NOT NULL,
-        kind TEXT NOT NULL
+        kind TEXT NOT NULL,
+        parent_id INTEGER,
+        trip_version_of INTEGER
       );
       CREATE TABLE transactions (
         id INTEGER PRIMARY KEY,
@@ -380,7 +392,7 @@ test("history query isolates workspace kind and categorized rows", async () => {
         kind TEXT NOT NULL,
         category_id INTEGER
       );
-      INSERT INTO categories VALUES
+      INSERT INTO categories (id, workspace_id, name, kind) VALUES
         (10, 1, 'Groceries', 'expense'),
         (11, 1, 'Restaurants', 'expense'),
         (12, 1, 'Salary', 'income'),
@@ -417,6 +429,69 @@ test("history query isolates workspace kind and categorized rows", async () => {
         count: 1,
       },
     ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("history vote counts trip versions as their everyday category", async () => {
+  const { default: Database } = await import("better-sqlite3");
+  const {
+    buildDescriptionHistory,
+    decideDescriptionHistory,
+    queryCategorizedDescriptionCounts,
+  } = await import("../src/server/sync/description-history.ts");
+  const db = new Database(":memory:");
+
+  try {
+    db.exec(`
+      CREATE TABLE categories (
+        id INTEGER PRIMARY KEY,
+        workspace_id INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        parent_id INTEGER,
+        trip_version_of INTEGER
+      );
+      CREATE TABLE transactions (
+        id INTEGER PRIMARY KEY,
+        workspace_id INTEGER NOT NULL,
+        description TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        category_id INTEGER
+      );
+      INSERT INTO categories (id, workspace_id, name, kind, parent_id, trip_version_of) VALUES
+        (1, 1, 'Food', 'expense', NULL, NULL),
+        (2, 1, 'Trips & Travel', 'expense', NULL, NULL),
+        (10, 1, 'Restaurants', 'expense', 1, NULL),
+        (11, 1, 'Trip Restaurants', 'expense', 2, 10),
+        (12, 1, 'Groceries', 'expense', 1, NULL),
+        (13, 1, 'Trip Groceries', 'expense', 2, 12),
+        (14, 1, 'Stale Child', 'expense', 13, NULL),
+        (15, 1, 'Cafes', 'expense', 1, NULL),
+        (16, 1, 'Trip Cafes', 'expense', 2, NULL);
+      INSERT INTO transactions (workspace_id, description, kind, category_id) VALUES
+        (1, 'SYNTH BISTRO', 'expense', 10),
+        (1, 'SYNTH BISTRO', 'expense', 10),
+        (1, 'SYNTH BISTRO', 'expense', 11),
+        (1, 'SYNTH BISTRO', 'expense', 11),
+        (1, 'SYNTH BISTRO', 'expense', 11),
+        (1, 'SYNTH MARKET', 'expense', 13),
+        (1, 'SYNTH KIOSK', 'expense', 16);
+    `);
+
+    const counts = queryCategorizedDescriptionCounts(db, 1, "expense");
+    assert.deepEqual(counts, [
+      { description: "SYNTH BISTRO", categoryId: 10, categoryName: "Restaurants", count: 5 },
+      // A link whose trip version has children is stale and ignored.
+      { description: "SYNTH KIOSK", categoryId: 16, categoryName: "Trip Cafes", count: 1 },
+      { description: "SYNTH MARKET", categoryId: 13, categoryName: "Trip Groceries", count: 1 },
+    ]);
+    const decision = decideDescriptionHistory(
+      buildDescriptionHistory(counts).get("synth bistro")
+    );
+    assert.equal(decision.route, "database");
+    assert.equal(decision.categoryId, 10);
   } finally {
     db.close();
   }
@@ -776,4 +851,225 @@ test("leaves thinking unset for Claude Haiku 4.5, which only thinks when asked",
 
   assert.equal(body.model, "claude-haiku-4-5");
   assert.equal(body.thinking, undefined);
+});
+
+// Benchmark-only options on categorizeWorkspaceTransactions. Synthetic rows only.
+async function pipelineFixture(name) {
+  const { getDb } = await import("../src/server/db/index.ts");
+  const { createWorkspace } = await import("../src/server/db/queries/workspaces.ts");
+  const { getCategoryByName } = await import("../src/server/db/queries/categories.ts");
+  const db = getDb();
+  const ws = createWorkspace(name);
+  const syncRunId = db
+    .prepare(
+      `INSERT INTO sync_runs (workspace_id, provider, started_at, status, scrape_from_date)
+       VALUES (?, 'max_bill', '2026-01-01', 'completed', '2026-01-01')`
+    )
+    .run(ws.id).lastInsertRowid;
+  const insert = db.prepare(
+    `INSERT INTO transactions
+       (workspace_id, account_number, date, processed_date, original_amount,
+        original_currency, charged_amount, description, type, status,
+        provider, sync_run_id, dedup_hash, kind)
+     VALUES (?, 'demo-card', ?, ?, ?, 'ILS', ?, ?, 'normal', 'completed', 'max_bill', ?, ?, 'expense')`
+  );
+  const seed = (rows) =>
+    rows.map((r, i) =>
+      Number(
+        insert.run(ws.id, r.date, r.date, r.amount, r.amount, r.description, syncRunId, `${name}-${i}`)
+          .lastInsertRowid
+      )
+    );
+  const row = (id) =>
+    db
+      .prepare(
+        "SELECT category_id AS cat, ai_confidence AS conf, needs_review AS review FROM transactions WHERE id = ?"
+      )
+      .get(id);
+  const category = (catName) => getCategoryByName(ws.id, catName, "expense").id;
+  return { ws, seed, row, category };
+}
+
+function fakeProvider(answers, calls = []) {
+  return {
+    async categorize(transactions, categories, options) {
+      calls.push({ transactions, categories, options });
+      return transactions.map((t, index) => ({ index, ...answers(t) }));
+    },
+  };
+}
+
+test("default options keep needsReview at LOW_CONFIDENCE_MAX", async () => {
+  const { categorizeWorkspaceTransactions } = await import("../src/server/sync/categorization.ts");
+  const { setGlobalSetting, deleteGlobalSetting } = await import("../src/server/db/queries/settings.ts");
+  const { LOW_CONFIDENCE_MAX } = await import("../src/lib/transaction-review-filter.ts");
+  const { ws, seed, row, category } = await pipelineFixture("Default review test");
+  const [atMax, aboveMax, missing] = seed([
+    { date: "2026-05-01", amount: -21, description: "Synthetic Market One" },
+    { date: "2026-05-02", amount: -22, description: "Synthetic Market Two" },
+    { date: "2026-05-03", amount: -23, description: "Synthetic Market Three" },
+  ]);
+  const confidence = {
+    "Synthetic Market One": LOW_CONFIDENCE_MAX,
+    "Synthetic Market Two": LOW_CONFIDENCE_MAX + 1,
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/tags")) {
+      return new Response(JSON.stringify({ models: [] }), { status: 200 });
+    }
+    const body = JSON.parse(String(init.body));
+    const lines = body.messages[1].content;
+    const mappings = Object.keys({ ...confidence, "Synthetic Market Three": null }).map((d) => ({
+      index: Number(new RegExp(`(\\d+): [^\\n]*${d}`).exec(lines)[1]),
+      categoryName: "Groceries",
+      ...(confidence[d] == null ? {} : { confidence: confidence[d] }),
+    }));
+    return new Response(JSON.stringify({ message: { content: JSON.stringify(mappings) } }), { status: 200 });
+  };
+  setGlobalSetting("ai_provider", "ollama");
+  setGlobalSetting("ai_ollama_url", "http://127.0.0.1:9");
+  try {
+    const result = await categorizeWorkspaceTransactions(ws.id, "Default review test");
+    assert.equal(result.aiWarning, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    deleteGlobalSetting("ai_provider");
+    deleteGlobalSetting("ai_ollama_url");
+  }
+  const groceries = category("Groceries");
+  assert.deepEqual(row(atMax), { cat: groceries, conf: LOW_CONFIDENCE_MAX, review: 1 });
+  assert.deepEqual(row(aboveMax), { cat: groceries, conf: LOW_CONFIDENCE_MAX + 1, review: 0 });
+  assert.deepEqual(row(missing), { cat: groceries, conf: null, review: 1 });
+});
+
+test("a review policy decides needsReview", async () => {
+  const { categorizeWorkspaceTransactions } = await import("../src/server/sync/categorization.ts");
+  const { ws, seed, row, category } = await pipelineFixture("Review policy test");
+  const [grocery, restaurant] = seed([
+    { date: "2026-05-01", amount: -31, description: "Synthetic Grocer" },
+    { date: "2026-05-02", amount: -32, description: "Synthetic Eatery" },
+  ]);
+  const seen = [];
+  const provider = fakeProvider((t) =>
+    t.description === "Synthetic Grocer"
+      ? { categoryName: "Groceries", confidence: 2 }
+      : { categoryName: "Restaurants", confidence: 7 }
+  );
+  await categorizeWorkspaceTransactions(ws.id, "Review policy test", undefined, undefined, {
+    aiProvider: provider,
+    reviewPolicy: (categoryName, confidence) => {
+      seen.push([categoryName, confidence]);
+      return categoryName === "Restaurants";
+    },
+  });
+  // The policy overrides the global threshold both ways.
+  assert.deepEqual(row(grocery), { cat: category("Groceries"), conf: 2, review: 0 });
+  assert.deepEqual(row(restaurant), { cat: category("Restaurants"), conf: 7, review: 1 });
+  assert.deepEqual(seen.sort(), [["Groceries", 2], ["Restaurants", 7]]);
+});
+
+test("an injected provider is used and a null confidence is reviewed", async () => {
+  const { categorizeWorkspaceTransactions } = await import("../src/server/sync/categorization.ts");
+  const { setGlobalSetting, deleteGlobalSetting } = await import("../src/server/db/queries/settings.ts");
+  const { ws, seed, row, category } = await pipelineFixture("Injected provider test");
+  const [noConfidence, confident] = seed([
+    { date: "2026-05-01", amount: -41, description: "Synthetic Kiosk" },
+    { date: "2026-05-02", amount: -42, description: "Synthetic Bakery" },
+  ]);
+  const calls = [];
+  const provider = fakeProvider(
+    (t) =>
+      t.description === "Synthetic Kiosk"
+        ? { categoryName: "Groceries" }
+        : { categoryName: "Groceries", confidence: 6 },
+    calls
+  );
+  // No provider is configured: only the injected one can answer.
+  setGlobalSetting("ai_provider", "none");
+  try {
+    const result = await categorizeWorkspaceTransactions(ws.id, "Injected provider test", undefined, undefined, {
+      aiProvider: provider,
+      reviewPolicy: () => false,
+    });
+    assert.equal(result.aiWarning, null);
+  } finally {
+    deleteGlobalSetting("ai_provider");
+  }
+  assert.equal(calls.length, 1);
+  const groceries = category("Groceries");
+  // A missing confidence is always reviewed, whatever the policy says.
+  assert.deepEqual(row(noConfidence), { cat: groceries, conf: null, review: 1 });
+  assert.deepEqual(row(confident), { cat: groceries, conf: 6, review: 0 });
+});
+
+test("a prompt variant reaches the prompt builder", async () => {
+  const { categorizeWorkspaceTransactions } = await import("../src/server/sync/categorization.ts");
+  const { VARIANTS } = await import("../src/server/ai/prompt-variants.ts");
+  const { buildCategorizationPrompt } = await import("../src/server/ai/prompts.ts");
+  const prompts = new Map();
+  for (const variantId of [null, "V0", "V2", "V7"]) {
+    const name = `Prompt variant test ${variantId ?? "none"}`;
+    const { ws, seed } = await pipelineFixture(name);
+    seed([
+      { date: "2026-05-01", amount: -51, description: "Synthetic Florist" },
+      { date: "2026-05-02", amount: 12, description: "Synthetic Florist Refund" },
+    ]);
+    const calls = [];
+    const provider = fakeProvider(() => ({ categoryName: "Groceries", confidence: 6 }), calls);
+    await categorizeWorkspaceTransactions(ws.id, name, undefined, undefined, {
+      aiProvider: provider,
+      ...(variantId ? { promptVariant: VARIANTS[variantId] } : {}),
+    });
+    assert.equal(calls.length, 1);
+    const { transactions, categories, options } = calls[0];
+    prompts.set(
+      variantId,
+      buildCategorizationPrompt(
+        transactions,
+        categories,
+        false,
+        options.pastCorrections,
+        options.matchingHistory,
+        options.variant
+      )
+    );
+    if (!variantId) {
+      // Production sends the variant the v2 benchmark chose (V1+V4+V8).
+      const { PRODUCTION_PROMPT_VARIANT } = await import("../src/server/ai/prompt-variants.ts");
+      assert.deepEqual(options.variant, {
+        render: PRODUCTION_PROMPT_VARIANT.render,
+        confidenceRubric: PRODUCTION_PROMPT_VARIANT.confidenceRubric,
+      });
+      assert.equal(options.variant.render.dedupeSegments, true);
+      assert.equal(options.variant.render.includeDetails, true);
+      assert.ok(calls[0].categories.length > 0);
+    }
+  }
+  assert.match(prompts.get("V2"), /51\.00 ILS \(purchase\)/);
+  assert.match(prompts.get("V2"), /12\.00 ILS \(refund\)/);
+  assert.doesNotMatch(prompts.get(null), /\(purchase\)/);
+  assert.match(prompts.get("V7"), /A generic description with no details: at most 3\./);
+});
+
+test("a cross-kind variant offers signed leaves of the other kind and flips the row", async () => {
+  const { categorizeWorkspaceTransactions } = await import("../src/server/sync/categorization.ts");
+  const { VARIANTS } = await import("../src/server/ai/prompt-variants.ts");
+  const { getDb } = await import("../src/server/db/index.ts");
+  const { getAllCategories } = await import("../src/server/db/queries/categories.ts");
+  const { ws, seed, row } = await pipelineFixture("Cross-kind variant test");
+  const signedIncome = getAllCategories(ws.id, "income")[0];
+  getDb().prepare("UPDATE categories SET signed = 1 WHERE id = ?").run(signedIncome.id);
+  const [txn] = seed([{ date: "2026-05-01", amount: -61, description: "Synthetic Landlord" }]);
+  const calls = [];
+  const provider = fakeProvider(() => ({ categoryName: signedIncome.name, confidence: 7 }), calls);
+  await categorizeWorkspaceTransactions(ws.id, "Cross-kind variant test", undefined, undefined, {
+    aiProvider: provider,
+    promptVariant: VARIANTS.V8,
+  });
+  assert.ok(calls[0].categories.some((c) => c.name === signedIncome.name));
+  assert.deepEqual(row(txn), { cat: signedIncome.id, conf: 7, review: 0 });
+  const { kind } = getDb().prepare("SELECT kind FROM transactions WHERE id = ?").get(txn);
+  assert.equal(kind, "income");
 });

@@ -5,7 +5,7 @@ import type { Category, CategoryKind } from "@/lib/types";
 import { detectKind } from "../../lib/transfers";
 
 const CATEGORY_COLUMNS =
-  "id, parent_id as parentId, name, color, icon, kind, budget_mode as budgetMode, description, signed";
+  "id, parent_id as parentId, name, color, icon, kind, budget_mode as budgetMode, description, signed, trip_version_of as tripVersionOf";
 
 type CategoryRow = Omit<Category, "signed"> & { signed: number | boolean };
 
@@ -261,12 +261,88 @@ export function setCategoryParent(
     }
   }
 
-  db.prepare(
-    "UPDATE categories SET parent_id = ? WHERE workspace_id = ? AND id = ?"
-  ).run(parentId, workspaceId, childId);
+  db.transaction(() => {
+    db.prepare(
+      "UPDATE categories SET parent_id = ? WHERE workspace_id = ? AND id = ?"
+    ).run(parentId, workspaceId, childId);
+    clearStaleTripVersionLinks(workspaceId);
+  })();
 
   const updated = getCategoryById(workspaceId, childId);
   return { ok: true, category: updated as Category };
+}
+
+/**
+ * Clears `trip_version_of` on every link of the workspace that a move or a new
+ * child broke: the trip version must have a parent and no children, and the
+ * everyday target must have no children. Run inside the write's transaction.
+ */
+function clearStaleTripVersionLinks(workspaceId: number): void {
+  getDb()
+    .prepare(
+      `UPDATE categories SET trip_version_of = NULL
+        WHERE workspace_id = ?
+          AND trip_version_of IS NOT NULL
+          AND (
+            parent_id IS NULL
+            OR EXISTS (SELECT 1 FROM categories c WHERE c.workspace_id = categories.workspace_id AND c.parent_id = categories.id)
+            OR EXISTS (SELECT 1 FROM categories c WHERE c.workspace_id = categories.workspace_id AND c.parent_id = categories.trip_version_of)
+          )`
+    )
+    .run(workspaceId);
+}
+
+export type SetTripVersionOfResult =
+  | { ok: true }
+  | { ok: false; reason: "not-leaf" | "not-expense" | "already-has-version" | "self" | "not-found" };
+
+/**
+ * Links a trip-only leaf (`id`) to the everyday category it stands for on a
+ * trip, or unlinks it when `everydayId` is null. The trip version is an
+ * expense leaf with a parent; the everyday category is an expense leaf (top
+ * level or not). Links never chain: a trip version is not an everyday target,
+ * and an everyday target is not a trip version (both refused as "not-leaf").
+ */
+export function setTripVersionOf(
+  workspaceId: number,
+  id: number,
+  everydayId: number | null
+): SetTripVersionOfResult {
+  const db = getDb();
+  const trip = getCategoryById(workspaceId, id);
+  if (!trip) return { ok: false, reason: "not-found" };
+
+  if (everydayId != null) {
+    const everyday = getCategoryById(workspaceId, everydayId);
+    if (!everyday) return { ok: false, reason: "not-found" };
+    if (everydayId === id) return { ok: false, reason: "self" };
+    if (trip.kind !== "expense" || everyday.kind !== "expense") {
+      return { ok: false, reason: "not-expense" };
+    }
+    const hasChildren = db.prepare(
+      "SELECT 1 FROM categories WHERE workspace_id = ? AND parent_id = ? LIMIT 1"
+    );
+    const isEverydayTarget = db.prepare(
+      "SELECT 1 FROM categories WHERE workspace_id = ? AND trip_version_of = ? AND id <> ? LIMIT 1"
+    );
+    if (
+      trip.parentId === null ||
+      hasChildren.get(workspaceId, id) ||
+      isEverydayTarget.get(workspaceId, id, everydayId) ||
+      hasChildren.get(workspaceId, everydayId) ||
+      everyday.tripVersionOf !== null
+    ) {
+      return { ok: false, reason: "not-leaf" };
+    }
+    if (isEverydayTarget.get(workspaceId, everydayId, id)) {
+      return { ok: false, reason: "already-has-version" };
+    }
+  }
+
+  db.prepare(
+    "UPDATE categories SET trip_version_of = ? WHERE workspace_id = ? AND id = ?"
+  ).run(everydayId, workspaceId, id);
+  return { ok: true };
 }
 
 /**
@@ -305,6 +381,7 @@ export function createParentCategory(
     budgetMode: "budgeted",
     description,
     signed: false,
+    tripVersionOf: null,
   };
 }
 
@@ -396,11 +473,17 @@ export function ensureCategory(
   }
 
   const color = pickColor(trimmed.toLowerCase());
-  const result = getDb()
-    .prepare(
-      "INSERT INTO categories (workspace_id, parent_id, name, color, icon, kind) VALUES (?, ?, ?, ?, ?, ?)"
-    )
-    .run(workspaceId, parentId, trimmed, color, icon, kind);
+  const db = getDb();
+  const result = db.transaction(() => {
+    const inserted = db
+      .prepare(
+        "INSERT INTO categories (workspace_id, parent_id, name, color, icon, kind) VALUES (?, ?, ?, ?, ?, ?)"
+      )
+      .run(workspaceId, parentId, trimmed, color, icon, kind);
+    // The parent may have been a childless everyday target until now.
+    if (parentId !== null) clearStaleTripVersionLinks(workspaceId);
+    return inserted;
+  })();
 
   return {
     id: Number(result.lastInsertRowid),
@@ -412,6 +495,7 @@ export function ensureCategory(
     budgetMode: "budgeted",
     description: null,
     signed: false,
+    tripVersionOf: null,
   };
 }
 
@@ -477,6 +561,12 @@ export function deleteCategory(
       `UPDATE transactions
        SET category_id = NULL, category_source = NULL, updated_at = datetime('now')
        WHERE workspace_id = ? AND category_id = ?`
+    ).run(workspaceId, categoryId);
+
+    // The foreign key's ON DELETE SET NULL does the same, but only where
+    // foreign keys are enforced; the phone's copy does not rely on that.
+    db.prepare(
+      "UPDATE categories SET trip_version_of = NULL WHERE workspace_id = ? AND trip_version_of = ?"
     ).run(workspaceId, categoryId);
 
     db.prepare("DELETE FROM budgets WHERE category_id = ?").run(categoryId);

@@ -39,19 +39,30 @@ export class ClaudeProvider implements AIProvider {
       categories,
       allowProposals,
       pastCorrections,
-      options?.matchingHistory ?? []
+      options?.matchingHistory ?? [],
+      options?.variant
     );
 
     options?.onPrompt?.({ systemPrompt: SYSTEM_PROMPT, userPrompt: prompt });
 
+    const startedAt = Date.now();
     const response = await this.client.messages.create({
       model: this.model,
       max_tokens: 4096,
       ...(THINKS_ONLY_WHEN_ASKED.has(this.model)
         ? {}
         : { thinking: { type: "disabled" as const } }),
+      ...(options?.sampling?.temperature !== undefined
+        ? { temperature: options.sampling.temperature }
+        : {}),
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: prompt }],
+    });
+
+    options?.onUsage?.({
+      promptTokens: response.usage?.input_tokens ?? null,
+      outputTokens: response.usage?.output_tokens ?? null,
+      durationMs: Date.now() - startedAt,
     });
 
     if (response.stop_reason === "refusal") {

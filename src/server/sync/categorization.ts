@@ -25,7 +25,21 @@ import {
   planDescriptionHistoryRoutes,
   type DescriptionCategoryHistory,
 } from "@/server/sync/description-history";
-import type { CategoryMapping, MatchingDescriptionHistory } from "@/server/ai/types";
+import { loadTripVersionIndex } from "@/server/lib/trip-version-index";
+import {
+  everydayCorrections,
+  mapToTripVersions,
+} from "@/server/lib/trip-version-mapping";
+import { promptSource } from "@/server/ai/prompt-render";
+import { aiChoiceCategories, categoryPromptInput } from "@/server/ai/variant-categories";
+import { PRODUCTION_PROMPT_VARIANT, type PromptVariant } from "@/server/ai/prompt-variants";
+import type {
+  AIProvider,
+  CategorizationOptions,
+  CategoryMapping,
+  MatchingDescriptionHistory,
+  TransactionForCategorization,
+} from "@/server/ai/types";
 import { LOW_CONFIDENCE_MAX } from "@/lib/transaction-review-filter";
 import { amountKey, ruleMatches, type CategorizationRule } from "@/lib/categorization-rules";
 import { kindForCategory } from "@/lib/category-kind";
@@ -123,6 +137,20 @@ function toDiagnosticHistory(
   );
 }
 
+/**
+ * Benchmark-only switches, used by the full-pipeline replay. Production calls
+ * pass none and get the configured provider, `PRODUCTION_PROMPT_VARIANT`, and
+ * review at `LOW_CONFIDENCE_MAX`.
+ */
+export interface CategorizationRunOptions {
+  /** Used as is, instead of `createAIProvider()`; Ollama is not started for it. */
+  aiProvider?: AIProvider;
+  /** Rendered the way the benchmark runner renders it. No examples or samples. */
+  promptVariant?: PromptVariant;
+  /** Decides `needsReview` for AI rows with a confidence. Other routes keep theirs. */
+  reviewPolicy?: (categoryName: string, confidence: number | null) => boolean;
+}
+
 function buildBatchMatchingHistory(
   batch: Array<{
     transaction: { description: string };
@@ -153,8 +181,16 @@ export async function categorizeWorkspaceTransactions(
   workspaceId: number,
   workspaceName: string,
   send: CategorizationEventSender = NOOP_SEND,
-  diagnosticSink?: CategorizationDiagnosticSink
+  diagnosticSink?: CategorizationDiagnosticSink,
+  options: CategorizationRunOptions = {}
 ): Promise<{ categorized: number; aiWarning: string | null }> {
+  const { reviewPolicy } = options;
+  const promptVariant = options.promptVariant ?? PRODUCTION_PROMPT_VARIANT;
+  if (promptVariant.examples || promptVariant.samples) {
+    throw new Error(
+      `Prompt variant ${promptVariant.id} needs examples or samples, which the pipeline does not support`
+    );
+  }
   const settings = getAppSettings(workspaceId);
   let categorized = 0;
   let aiWarning: string | null = null;
@@ -162,6 +198,7 @@ export async function categorizeWorkspaceTransactions(
   let ollamaReady: boolean | undefined;
 
   async function getReadyAIProvider() {
+    if (options.aiProvider) return options.aiProvider;
     if (aiProvider === undefined) {
       aiProvider = createAIProvider();
       if (!aiProvider) {
@@ -205,6 +242,9 @@ export async function categorizeWorkspaceTransactions(
   const categoriesById = new Map(
     getAllCategories(workspaceId).map((category) => [category.id, category])
   );
+  // Trip versions: the AI never sees them, every route's result is mapped to
+  // them for trip members, and the history vote counts them as everyday.
+  const tripIndex = loadTripVersionIndex(workspaceId);
   const rulesByKey = new Map<string, CategorizationRule[]>();
   for (const rule of listRules(workspaceId)) {
     const key = `${rule.merchantKey}\u0000${amountKey(rule.amount)}`;
@@ -225,11 +265,23 @@ export async function categorizeWorkspaceTransactions(
 
     const categories = getAllCategories(workspaceId, kind);
     if (categories.length === 0) continue;
-    const categoryInput = categories.map((c) => ({
-      name: c.name,
-      description: c.description,
-    }));
-    const pastCorrections = getRecentCorrections(workspaceId, kind);
+    // Trip versions are left out; V8 adds the other kind's signed leaves.
+    const aiCategories = aiChoiceCategories(workspaceId, kind, promptVariant, (c) =>
+      tripIndex.versionOf.has(c.id)
+    );
+    const categoryInput = categoryPromptInput(
+      aiCategories,
+      promptVariant.categoryDescriptionOverrides
+    );
+    const variantOptions: CategorizationOptions["variant"] = {
+      render: promptVariant.render,
+      confidenceRubric: promptVariant.confidenceRubric,
+    };
+    const pastCorrections = everydayCorrections(
+      getRecentCorrections(workspaceId, kind),
+      tripIndex,
+      categories
+    );
 
     const fetchedTxns = getTransactionsForCategorization(
       workspaceId,
@@ -238,7 +290,7 @@ export async function categorizeWorkspaceTransactions(
 
     // Rules first: exact description and amount, chosen by the user. Hits
     // skip memory, history and AI, and teach memory nothing.
-    const ruleUpdates: {
+    let ruleUpdates: {
       id: number;
       categoryId: number;
       kind: "expense" | "income" | "transfer";
@@ -246,7 +298,6 @@ export async function categorizeWorkspaceTransactions(
     const ruleHits: Array<{
       transaction: (typeof fetchedTxns)[number];
       normalizedDescription: string;
-      categoryName: string;
     }> = [];
     const allTxns: typeof fetchedTxns = [];
     for (const txn of fetchedTxns) {
@@ -271,15 +322,15 @@ export async function categorizeWorkspaceTransactions(
           categoryId: category.id,
           kind: kindForCategory(kind, category.kind),
         });
-        ruleHits.push({
-          transaction: txn,
-          normalizedDescription,
-          categoryName: category.name,
-        });
+        ruleHits.push({ transaction: txn, normalizedDescription });
       } else {
         allTxns.push(txn);
       }
     }
+    ruleUpdates = mapToTripVersions(workspaceId, ruleUpdates, tripIndex);
+    const ruleCategoryById = new Map(
+      ruleUpdates.map((u) => [u.id, u.categoryId] as const)
+    );
     if (ruleUpdates.length > 0) {
       batchUpdateCategoriesWithKind(workspaceId, ruleUpdates);
       categorized += ruleUpdates.length;
@@ -301,7 +352,7 @@ export async function categorizeWorkspaceTransactions(
       allTxns.map((t) => t.description)
     );
 
-    const memoryUpdates: { id: number; categoryId: number }[] = [];
+    let memoryUpdates: { id: number; categoryId: number }[] = [];
     const memoryKindFlips: number[] = [];
     const memoryKeysHit: string[] = [];
     const memoryTransactionIds = new Set<number>();
@@ -322,6 +373,10 @@ export async function categorizeWorkspaceTransactions(
       historyByDescription
     );
 
+    memoryUpdates = mapToTripVersions(workspaceId, memoryUpdates, tripIndex);
+    const memoryCategoryById = new Map(
+      memoryUpdates.map((u) => [u.id, u.categoryId] as const)
+    );
     if (memoryUpdates.length > 0) {
       batchUpdateCategories(workspaceId, memoryUpdates);
       // A signed category of the other kind takes the row with it.
@@ -340,10 +395,19 @@ export async function categorizeWorkspaceTransactions(
       });
     }
 
-    const databaseUpdates = routePlan.databaseTransactions.map((item) => ({
-      id: item.transaction.id,
-      categoryId: item.decision.categoryId,
-    }));
+    const databaseUpdates = mapToTripVersions(
+      workspaceId,
+      routePlan.databaseTransactions.map((item) => ({
+        id: item.transaction.id,
+        categoryId: item.decision.categoryId,
+      })),
+      tripIndex
+    );
+    const databaseCategoryById = new Map(
+      databaseUpdates.map((u) => [u.id, u.categoryId] as const)
+    );
+    const categoryName = (id: number | undefined) =>
+      id == null ? null : (categoriesById.get(id)?.name ?? null);
     if (databaseUpdates.length > 0) {
       batchUpdateCategories(workspaceId, databaseUpdates);
       categorized += databaseUpdates.length;
@@ -370,13 +434,12 @@ export async function categorizeWorkspaceTransactions(
           history: toDiagnosticHistory(history),
           route: "rule",
           reason: "rule-hit",
-          selectedCategory: hit.categoryName,
+          selectedCategory: categoryName(ruleCategoryById.get(hit.transaction.id)),
         });
       }
       for (const transaction of routePlan.memoryTransactions) {
         const normalizedDescription = normalizeMerchant(transaction.description);
         const history = historyByDescription.get(normalizedDescription) ?? null;
-        const memory = memoryMap.get(transaction.description);
         diagnosticSink({
           type: "decision",
           transactionId: transaction.id,
@@ -387,9 +450,7 @@ export async function categorizeWorkspaceTransactions(
           history: toDiagnosticHistory(history),
           route: "memory",
           reason: "memory-hit",
-          selectedCategory: memory
-            ? (categoriesById.get(memory.categoryId)?.name ?? null)
-            : null,
+          selectedCategory: categoryName(memoryCategoryById.get(transaction.id)),
         });
       }
       for (const item of routePlan.databaseTransactions) {
@@ -403,7 +464,7 @@ export async function categorizeWorkspaceTransactions(
           history: toDiagnosticHistory(item.history),
           route: "database",
           reason: item.decision.reason,
-          selectedCategory: item.decision.categoryName,
+          selectedCategory: categoryName(databaseCategoryById.get(item.transaction.id)),
         });
       }
       for (const item of routePlan.aiTransactions) {
@@ -431,12 +492,23 @@ export async function categorizeWorkspaceTransactions(
       let observedPrompt = { systemPrompt: "", userPrompt: "" };
       try {
         const mappings = await readyProvider.categorize(
-          batch.map((txn) => ({
-            description: txn.description,
-            amount: txn.chargedAmount,
-            currency: txn.originalCurrency,
-            memo: txn.memo,
-          })),
+          batch.map((txn): TransactionForCategorization => {
+            const base = {
+              description: txn.description,
+              amount: txn.chargedAmount,
+              currency: txn.originalCurrency,
+              memo: txn.memo,
+            };
+            // The structured fields a variant may render. Bank details are
+            // not stored in the database, so they stay empty here.
+            return {
+              ...base,
+              signedAmount: txn.chargedAmount,
+              date: txn.date,
+              source: promptSource(txn.provider),
+              details: null,
+            };
+          }),
           categoryInput,
           {
             pastCorrections,
@@ -444,18 +516,20 @@ export async function categorizeWorkspaceTransactions(
             onPrompt(observation) {
               observedPrompt = observation;
             },
+            variant: variantOptions,
           }
         );
 
-        const updates: {
+        let updates: {
           id: number;
           categoryId: number;
           aiConfidence: number | null;
         }[] = [];
         const reviewFlags: { id: number; needsReview: boolean }[] = [];
+        const kindFlips: number[] = [];
 
         for (const mapping of mappings) {
-          const category = categories.find(
+          const category = aiCategories.find(
             (c) => c.name === mapping.categoryName
           );
           const txn = batch[mapping.index];
@@ -466,13 +540,25 @@ export async function categorizeWorkspaceTransactions(
             categoryId: category.id,
             aiConfidence: confidence,
           });
+          if (category.kind !== kind) kindFlips.push(txn.id);
+          // A missing confidence is always reviewed. The policy sees the AI's
+          // everyday category, before trip version mapping, because its
+          // thresholds are fitted on everyday predictions.
           reviewFlags.push({
             id: txn.id,
-            needsReview: confidence == null || confidence <= LOW_CONFIDENCE_MAX,
+            needsReview:
+              confidence == null ||
+              (reviewPolicy
+                ? reviewPolicy(category.name, confidence)
+                : confidence <= LOW_CONFIDENCE_MAX),
           });
         }
 
+        updates = mapToTripVersions(workspaceId, updates, tripIndex);
         batchUpdateCategories(workspaceId, updates);
+        // Only a cross-kind variant offers signed leaves of the other kind.
+        const otherKind = kind === "expense" ? "income" : "expense";
+        for (const id of kindFlips) setTransactionKind(workspaceId, id, otherKind);
         batchSetNeedsReview(workspaceId, reviewFlags);
         categorized += updates.length;
         diagnosticSink?.({

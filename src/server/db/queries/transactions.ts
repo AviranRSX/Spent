@@ -93,6 +93,7 @@ export function insertTransactions(
       charged_amount = CASE WHEN transactions.status = 'pending' THEN excluded.charged_amount ELSE transactions.charged_amount END,
       processed_date = CASE WHEN transactions.status = 'pending' THEN excluded.processed_date ELSE transactions.processed_date END,
       kind = transactions.kind,
+      memo = COALESCE(NULLIF(transactions.memo, ''), excluded.memo),
       updated_at = CASE WHEN transactions.status = 'pending' THEN datetime('now') ELSE transactions.updated_at END
   `);
 
@@ -460,6 +461,7 @@ export interface CategorizationTransaction {
   originalCurrency: string;
   memo: string | null;
   date: string;
+  provider: string;
 }
 
 export function getTransactionsForCategorization(
@@ -471,7 +473,7 @@ export function getTransactionsForCategorization(
   return getDb()
     .prepare(
       `SELECT id, description, charged_amount as chargedAmount,
-              original_currency as originalCurrency, memo, date
+              original_currency as originalCurrency, memo, date, provider
        FROM transactions WHERE workspace_id = ? AND id IN (${placeholders})`
     )
     .all(workspaceId, ...ids) as CategorizationTransaction[];

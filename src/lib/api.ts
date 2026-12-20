@@ -482,6 +482,18 @@ export function setCategoryParent(
   });
 }
 
+/** Links a trip-only category to its everyday category, or unlinks it with null. */
+export function setCategoryTripVersionOf(
+  categoryId: number,
+  tripVersionOf: number | null
+) {
+  return fetchJSON<{ success: boolean }>(`/api/categories/${categoryId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tripVersionOf }),
+  });
+}
+
 export function createCategory(input: {
   name: string;
   kind: CategoryKindFilter;

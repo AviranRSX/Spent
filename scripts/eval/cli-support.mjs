@@ -348,6 +348,39 @@ export function readExclusionIds(file) {
 }
 
 /**
+ * The warning printed when --gold v2 finds no card exclusions file. It stays
+ * non-fatal (synthetic tests have none), but a real run without it would
+ * score the excluded trip's card rows, so it must not pass silently.
+ */
+export function missingCardExclusionsWarning(file) {
+  return `WARNING: no card exclusions file (${file}): no card rows are excluded. Run npm run eval:exclusions first.`;
+}
+
+// A provider error's message can quote the model's answer, which can quote a
+// description, so only these exact messages are printed as they are.
+const SAFE_AI_ERROR =
+  /^(?:Ollama request failed: \d+|fetch failed|(?:Claude|OpenAI) declined to categorize this batch\.)$/;
+
+/** A provider error as safe text: an exact known message, or only its name and code. */
+export function safeAIError(error) {
+  const message = String(error?.message ?? "");
+  if (SAFE_AI_ERROR.test(message)) return message;
+  return `AI call failed (${error?.name ?? "Error"}${error?.code ? ` ${error.code}` : ""})`;
+}
+
+/**
+ * What a CLI prints for an error that ends it: a usage error's message, else
+ * the error's name and message. The stack (which can carry more context) only
+ * with SPENT_EVAL_DEBUG=1.
+ */
+export function topLevelErrorMessage(error, env = process.env) {
+  if (error instanceof UsageError) return error.message;
+  if (env.SPENT_EVAL_DEBUG === "1" && error instanceof Error && error.stack) return error.stack;
+  if (error instanceof Error) return `${error.name}: ${error.message}`;
+  return `Error: ${String(error)}`;
+}
+
+/**
  * The card gold sample, `{ "rows": { "<rowId>": { "weight", "stratum", ... } } }`.
  * Extra fields are ignored. Returns the ids and a Map id -> { weight, stratum }.
  */

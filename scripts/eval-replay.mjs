@@ -23,6 +23,7 @@ import {
   copyDatabaseReadOnly,
   gitCommit,
   makeRunDir,
+  missingCardExclusionsWarning,
   outIsSafe,
   parseReplayArgs,
   policyFromSweep,
@@ -30,7 +31,9 @@ import {
   readJsonIfExists,
   readTripCategoryOverrides,
   REPLAY_COPY_NAME,
+  safeAIError,
   sweepStaleCopies,
+  topLevelErrorMessage,
   UsageError,
 } from "./eval/cli-support.mjs";
 import { checkConventions } from "./eval/check-conventions.mjs";
@@ -138,14 +141,6 @@ function applyTripOverrides(db, workspaceId, overrides) {
   return { applied, skipped };
 }
 
-// A parse error's message can quote the model's answer, which can quote a
-// description; the pipeline logs the error, so only known-safe text passes.
-function safeError(error) {
-  const message = String(error?.message ?? "");
-  if (/^(Ollama request failed: \d+|fetch failed|.*declined to categorize this batch\.)$/.test(message)) return message;
-  return `AI call failed (${error?.name ?? "Error"}${error?.code ? ` ${error.code}` : ""})`;
-}
-
 /**
  * Passes the repeat's seed and counts failed calls (a failed batch leaves its
  * rows reviewed). Errors are rethrown with a sanitized message.
@@ -161,7 +156,7 @@ function countingProvider(provider, seed, stats) {
         });
       } catch (error) {
         stats.failures += 1;
-        const safe = safeError(error);
+        const safe = safeAIError(error);
         stats.reasons[safe] = (stats.reasons[safe] ?? 0) + 1;
         throw new Error(safe);
       }
@@ -222,6 +217,10 @@ async function main() {
 
   const exclusions = readExclusionIds(args.excludeFile);
   const cardExclusions = args.gold === "v2" ? readExclusionIds(args.cardExcludeFile) : { ids: [], missing: false };
+  if (cardExclusions.missing) {
+    console.warn(missingCardExclusionsWarning(args.cardExcludeFile));
+    warnings.push("no card exclusions file: no card rows were excluded");
+  }
   const excludeIds = [...new Set([...exclusions.ids, ...cardExclusions.ids])];
   const gold = loadGold(args, m, workspace.id, excludeIds);
   const goldLabels = new Map(gold.rows.map((r) => [r.id, r.gold]));
@@ -327,7 +326,7 @@ async function main() {
 try {
   process.exitCode = await main();
 } catch (error) {
-  console.error(error instanceof UsageError ? error.message : error);
+  console.error(topLevelErrorMessage(error));
   process.exitCode = 1;
 } finally {
   cleanup();

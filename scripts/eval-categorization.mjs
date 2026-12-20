@@ -21,6 +21,7 @@ import {
   copyDatabaseReadOnly,
   gitCommit,
   makeRunDir,
+  missingCardExclusionsWarning,
   outIsSafe,
   parseCliArgs,
   readExclusionIds,
@@ -31,6 +32,7 @@ import {
   sweepStaleCopies,
   computeKpis,
   renderReport,
+  topLevelErrorMessage,
   UsageError,
 } from "./eval/cli-support.mjs";
 import { checkConventions } from "./eval/check-conventions.mjs";
@@ -253,6 +255,7 @@ async function main() {
   const exclusions = readExclusionIds(args.excludeFile);
   const excludeIds = exclusions.ids;
   const cardExclusions = args.gold === "v2" ? readExclusionIds(args.cardExcludeFile) : null;
+  if (cardExclusions?.missing) console.warn(missingCardExclusionsWarning(args.cardExcludeFile));
   const gold = loadGold(args, m, workspace.id, [...excludeIds, ...(cardExclusions?.ids ?? [])]);
   const leumi = args.leumiFile ? await attachLeumiInfo(args, m, workspace.id, gold.rows) : null;
   const tripOverrides = readTripCategoryOverrides(args.tripCategoriesFile);
@@ -516,7 +519,7 @@ async function main() {
 try {
   process.exitCode = await main();
 } catch (error) {
-  console.error(error instanceof UsageError ? error.message : error);
+  console.error(topLevelErrorMessage(error));
   process.exitCode = 1;
 } finally {
   cleanup();

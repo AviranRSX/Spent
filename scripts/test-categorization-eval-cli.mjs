@@ -1105,3 +1105,63 @@ test("eval:replay policies: global:<t> and the per-category policy stored in swe
   assert.throws(() => policyFromSweep(sweep, "V2", "run-a"), /--per-class/);
   assert.throws(() => policyFromSweep(sweep, "V1", "run-c"), /several/);
 });
+
+// ---------- error output and missing card exclusions ----------
+
+test("safeAIError passes only the exact known provider messages", async () => {
+  const { safeAIError } = await import("./eval/cli-support.mjs");
+  for (const message of [
+    "Ollama request failed: 500",
+    "fetch failed",
+    "Claude declined to categorize this batch.",
+    "OpenAI declined to categorize this batch.",
+  ]) {
+    assert.equal(safeAIError(new Error(message)), message);
+  }
+  for (const message of [
+    "Synthetic Merchant 12 declined to categorize this batch.",
+    "Parse error near Synthetic Merchant: Claude declined to categorize this batch.",
+    "Ollama request failed: 500 Synthetic Merchant",
+  ]) {
+    assert.equal(safeAIError(new Error(message)), "AI call failed (Error)");
+  }
+  const coded = Object.assign(new TypeError("Synthetic detail"), { code: "ECONNRESET" });
+  assert.equal(safeAIError(coded), "AI call failed (TypeError ECONNRESET)");
+});
+
+test("topLevelErrorMessage prints name and message, the stack only in debug mode", async () => {
+  const { topLevelErrorMessage, UsageError } = await import("./eval/cli-support.mjs");
+  assert.equal(topLevelErrorMessage(new UsageError("Bad flag"), {}), "Bad flag");
+  const error = new TypeError("Synthetic failure");
+  assert.equal(topLevelErrorMessage(error, {}), "TypeError: Synthetic failure");
+  assert.equal(topLevelErrorMessage(error, { SPENT_EVAL_DEBUG: "0" }), "TypeError: Synthetic failure");
+  assert.equal(topLevelErrorMessage(error, { SPENT_EVAL_DEBUG: "1" }), error.stack);
+  assert.equal(topLevelErrorMessage("plain", {}), "Error: plain");
+});
+
+test("--gold v2 without card exclusions warns and still runs (eval:categorization and eval:replay)", async () => {
+  mode = "ok";
+  const out = tempDir("spent-eval-cli-out-");
+  mkdirSync(path.join(out, "card-gold"), { recursive: true });
+  writeFileSync(
+    path.join(out, "card-gold", "sample.json"),
+    JSON.stringify({ rows: Object.fromEntries([cardIds[0], cardIds[2]].map((id) => [id, { weight: 2, stratum: "s" }])) })
+  );
+  const warning = /WARNING: no card exclusions file \(.*card-gold[\\/]exclusions\.json\)/;
+
+  const run = await runCli(["--gold", "v2", "--variant", "V0", "--runs", "1", "--out", out]);
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.stderr, warning);
+  assertSourceUntouchedAndCopyGone(run);
+
+  const replay = await runReplayCli(["--gold", "v2", "--variant", "V0", "--policy", "global:4", "--out", out]);
+  assert.equal(replay.code, 0, replay.stderr);
+  assert.match(replay.stderr, warning);
+  assertSourceUntouchedAndCopyGone(replay);
+
+  // With the file present there is no warning.
+  writeFileSync(path.join(out, "card-gold", "exclusions.json"), JSON.stringify({ ids: [] }));
+  const quiet = await runReplayCli(["--gold", "v2", "--variant", "V0", "--policy", "global:4", "--out", out]);
+  assert.equal(quiet.code, 0, quiet.stderr);
+  assert.doesNotMatch(quiet.stderr, warning);
+});

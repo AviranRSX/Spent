@@ -806,6 +806,76 @@ test("trip versions are not sent to the AI", async () => {
   assert.doesNotMatch(provider.prompts[0], /Trip Cafes/);
 });
 
+/** Renders the prompt as the real providers do, with the options they get. */
+function promptRecorder(answer) {
+  const calls = [];
+  return {
+    calls,
+    async categorize(transactions, categories, options) {
+      const userPrompt = buildCategorizationPrompt(
+        transactions,
+        categories,
+        false,
+        options?.pastCorrections ?? [],
+        options?.matchingHistory ?? [],
+        options?.variant
+      );
+      calls.push({ categories, systemPrompt: SYSTEM_PROMPT, userPrompt });
+      return answer(transactions);
+    },
+  };
+}
+
+test("the pipeline and the runner send the same category list for V1+V4+V8", async () => {
+  const { categorizeWorkspaceTransactions } = await import("../src/server/sync/categorization.ts");
+  const env = seedTripWorkspace("VariantParityWs");
+  // A signed expense leaf, offered to income rows under V8.
+  addCategory(env, "Shared Costs", "expense", env.cats.Food, 1);
+  const variant = combineVariants(["V1", "V4", "V8"]);
+  variant.categoryDescriptionOverrides = {
+    Groceries: "Synthetic grocery convention.",
+    Restaurants: "Synthetic restaurant convention.",
+    "Rent Income": "Synthetic rent convention.",
+    "Shared Costs": "Synthetic shared convention.",
+    Salary: "Synthetic salary convention.",
+  };
+  insertTxn(env, { description: "Parity shop", amount: -10 });
+  insertTxn(env, { description: "Parity pay", amount: 900 });
+  const answer = (transactions) => transactions.map((_, index) => ({ index, categoryName: "Groceries", confidence: 6 }));
+
+  const pipeline = promptRecorder(answer);
+  await categorizeWorkspaceTransactions(env.ws, "VariantParityWs", undefined, undefined, {
+    aiProvider: pipeline,
+    promptVariant: variant,
+  });
+  const runner = promptRecorder(answer);
+  const rows = [
+    goldRow({ id: 1, description: "Parity shop", normalizedDescription: "parity shop" }),
+    goldRow({ id: 2, description: "Parity pay", normalizedDescription: "parity pay", chargedAmount: 900, naturalKind: "income", gold: "Salary" }),
+  ];
+  await runVariant(baseOpts(env, runner, rows, { variant }));
+
+  assert.equal(pipeline.calls.length, 2);
+  assert.equal(runner.calls.length, 2);
+  const header = (prompt) => prompt.split("\nTransactions:\n")[0];
+  for (const [i, kind] of ["expense", "income"].entries()) {
+    const p = pipeline.calls[i];
+    const r = runner.calls[i];
+    assert.deepEqual(p.categories, r.categories, `${kind} categories`);
+    assert.equal(p.systemPrompt, r.systemPrompt, `${kind} system prompt`);
+    assert.equal(header(p.userPrompt), header(r.userPrompt), `${kind} category block`);
+  }
+  // The lists are not trivially equal: overrides, V8 leaves, no trip versions.
+  const [expense, income] = pipeline.calls.map((c) => header(c.userPrompt));
+  assert.match(expense, /- Groceries - Supermarkets Synthetic grocery convention\./);
+  assert.match(expense, /- Restaurants - Synthetic restaurant convention\./);
+  assert.match(expense, /- Rent Income - Rent received Synthetic rent convention\./);
+  assert.doesNotMatch(expense, /Trip Restaurants|Trip Groceries/);
+  assert.match(income, /- Salary - Monthly pay Synthetic salary convention\./);
+  assert.match(income, /- Shared Costs - Synthetic shared convention\./);
+  assert.doesNotMatch(income, /Trip Restaurants/);
+});
+
 test("a gold trip version scores as its everyday category", async () => {
   const env = seedTripWorkspace("TripScoreWs");
   // No trip exists in this workspace, so none of these rows is a trip member:

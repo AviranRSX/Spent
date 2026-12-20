@@ -31,6 +31,7 @@ import {
   mapToTripVersions,
 } from "@/server/lib/trip-version-mapping";
 import { promptSource } from "@/server/ai/prompt-render";
+import { aiChoiceCategories, categoryPromptInput } from "@/server/ai/variant-categories";
 import type { PromptVariant } from "@/server/ai/prompt-variants";
 import type {
   AIProvider,
@@ -263,29 +264,14 @@ export async function categorizeWorkspaceTransactions(
 
     const categories = getAllCategories(workspaceId, kind);
     if (categories.length === 0) continue;
-    const aiCategories = categories.filter((c) => !tripIndex.versionOf.has(c.id));
-    if (promptVariant?.crossKindSigned) {
-      // As the benchmark runner: the other kind's signed leaves, trip versions left out.
-      const other = getAllCategories(workspaceId, kind === "expense" ? "income" : "expense");
-      const parents = new Set(other.map((c) => c.parentId).filter((id) => id !== null));
-      for (const c of other) {
-        if (c.signed && !parents.has(c.id) && !tripIndex.versionOf.has(c.id)) {
-          aiCategories.push(c);
-        }
-      }
-    }
-    const overrides = promptVariant?.categoryDescriptionOverrides ?? null;
-    const categoryInput = aiCategories.map((c) => {
-      const extra =
-        overrides && Object.prototype.hasOwnProperty.call(overrides, c.name)
-          ? overrides[c.name]
-          : null;
-      return {
-        name: c.name,
-        description:
-          extra === null ? c.description : c.description ? `${c.description} ${extra}` : extra,
-      };
-    });
+    // Trip versions are left out; V8 adds the other kind's signed leaves.
+    const aiCategories = aiChoiceCategories(workspaceId, kind, promptVariant, (c) =>
+      tripIndex.versionOf.has(c.id)
+    );
+    const categoryInput = categoryPromptInput(
+      aiCategories,
+      promptVariant?.categoryDescriptionOverrides
+    );
     const variantOptions: CategorizationOptions["variant"] = promptVariant
       ? { render: promptVariant.render, confidenceRubric: promptVariant.confidenceRubric }
       : undefined;

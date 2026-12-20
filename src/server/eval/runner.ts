@@ -7,6 +7,7 @@ import { retrieveExamples, type RetrievalPoolRow } from "@/lib/categorization-ev
 import type { RowResult } from "@/lib/categorization-eval/types";
 import { promptSource, renderTransactionLine, type RenderOptions } from "../ai/prompt-render";
 import type { PromptVariant } from "../ai/prompt-variants";
+import { aiChoiceCategories, categoryPromptInput } from "../ai/variant-categories";
 import type { PromptVariantOptions } from "../ai/prompts";
 import type {
   AIProvider,
@@ -15,7 +16,6 @@ import type {
   CategoryMapping,
   TransactionForCategorization,
 } from "../ai/types";
-import { getAllCategories } from "../db/queries/categories";
 import type { GoldRow } from "./gold-set";
 import { loadTripVersions, scoringLabel } from "./trip-versions";
 
@@ -70,10 +70,8 @@ function seededShuffle<T>(items: T[], rand: () => number): T[] {
 }
 
 /**
- * Production's list for the kind (`getAllCategories(workspaceId, kind)` as
- * name and description). V8 appends the other kind's signed leaves. Trip
- * versions are left out for every variant. V4 overrides append text to a
- * category's description; the DB is not written.
+ * The list the pipeline sends for the same variant (`aiChoiceCategories`),
+ * trip versions matched by name, with V4 overrides appended to descriptions.
  */
 function categoryList(
   workspaceId: number,
@@ -81,22 +79,8 @@ function categoryList(
   variant: Pick<PromptVariant, "crossKindSigned" | "categoryDescriptionOverrides">,
   tripVersions: Map<string, string>
 ): CategoryForCategorization[] {
-  const list = getAllCategories(workspaceId, kind).map((c) => ({ name: c.name, description: c.description }));
-  if (variant.crossKindSigned) {
-    const other = getAllCategories(workspaceId, kind === "expense" ? "income" : "expense");
-    const parents = new Set(other.map((c) => c.parentId).filter((id): id is number => id !== null));
-    for (const c of other) {
-      if (c.signed && !parents.has(c.id)) list.push({ name: c.name, description: c.description });
-    }
-  }
-  const visible = list.filter((c) => !tripVersions.has(c.name));
-  const overrides = variant.categoryDescriptionOverrides;
-  if (!overrides) return visible;
-  return visible.map((c) => {
-    if (!Object.prototype.hasOwnProperty.call(overrides, c.name)) return c;
-    const extra = overrides[c.name];
-    return { ...c, description: c.description ? `${c.description} ${extra}` : extra };
-  });
+  const choices = aiChoiceCategories(workspaceId, kind, variant, (c) => tripVersions.has(c.name));
+  return categoryPromptInput(choices, variant.categoryDescriptionOverrides);
 }
 
 /**
